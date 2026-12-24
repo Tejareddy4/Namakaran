@@ -1,11 +1,11 @@
-# Optional: adds a small AI model to Sardu, so unusual documents get better names.
+# Optional: adds a small AI model to Beeruva, so unusual documents get better names.
 # This is the only step that uses the internet. It downloads about 550 MB once.
 # Run:  powershell -ExecutionPolicy Bypass -File setup-ai.ps1
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # makes downloads much faster on older PowerShell
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
-$dir    = Join-Path $env:LOCALAPPDATA 'Sardu\ai'
+$dir    = Join-Path $env:LOCALAPPDATA 'Beeruva\ai'
 $tag    = 'b12939'
 $engine = "https://github.com/ggml-org/llama.cpp/releases/download/$tag/llama-$tag-bin-win-cpu-x64.zip"
 $engSha = '68A6B1FA1C3ED2EE6E0944FB2B377B6F751C6F6942D45D12BA186773332978BE'
@@ -17,8 +17,8 @@ New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 if (-not (Test-Path (Join-Path $dir 'llama-server.exe'))) {
     Write-Host 'Downloading the AI engine...'
-    $zip = Join-Path $env:TEMP 'sardu-engine.zip'
-    $tmp = Join-Path $env:TEMP 'sardu-engine'
+    $zip = Join-Path $env:TEMP 'beeruva-engine.zip'
+    $tmp = Join-Path $env:TEMP 'beeruva-engine'
     Invoke-WebRequest -UseBasicParsing -Uri $engine -OutFile $zip
     if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne $engSha) {
         Remove-Item -Force $zip
@@ -44,4 +44,4 @@ if (-not (Test-Path $file)) {
     Move-Item $part $file
 }
 Write-Host ''
-Write-Host 'Done. Open Sardu, go to Settings, then Local AI, and pick the model.'
+Write-Host 'Done. Open Beeruva, go to Settings, then Local AI, and pick the model.'

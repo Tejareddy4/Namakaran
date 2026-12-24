@@ -11,9 +11,9 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"sardu/internal/ai"
-	"sardu/internal/extract"
-	"sardu/internal/sys"
+	"beeruva/internal/ai"
+	"beeruva/internal/extract"
+	"beeruva/internal/sys"
 )
 
 const schema = `
@@ -92,6 +92,12 @@ func Open(dir string) (*Engine, error) {
 	}
 	e := &Engine{DB: db, Dir: dir, AI: &ai.Engine{Dir: filepath.Join(dir, "ai")}, wake: make(chan bool, 1),
 		dirty: make(chan struct{}, 1), rewatch: make(chan struct{}, 1), stop: make(chan struct{})}
+	if h, err := os.UserHomeDir(); err == nil && e.Get("library", "") == "" {
+		old := filepath.Join(h, "Sardu Library") // the app's first name; keep using that folder if it is there
+		if st, err := os.Stat(old); err == nil && st.IsDir() {
+			e.Set("library", old)
+		}
+	}
 	e.recover()
 	return e, nil
 }
@@ -124,7 +130,7 @@ func (e *Engine) Set(k, v string) error {
 // Library is the folder where sorted files go.
 func (e *Engine) Library() string {
 	h, _ := os.UserHomeDir()
-	return e.Get("library", filepath.Join(h, "Sardu Library"))
+	return e.Get("library", filepath.Join(h, "Beeruva Library"))
 }
 
 // InCloud reports whether a path sits in a folder that a sync app copies to the internet.
@@ -176,7 +182,7 @@ func (e *Engine) AddFolder(p string) error {
 		return userErr("That folder is part of your library, which is already covered.")
 	}
 	if sys.Inside(e.Dir, p) {
-		return userErr("That folder holds Sardu's own files.")
+		return userErr("That folder holds Beeruva's own files.")
 	}
 	_, err = e.DB.Exec(`INSERT INTO folders(path,key) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, p, sys.PathKey(p))
 	e.changed()

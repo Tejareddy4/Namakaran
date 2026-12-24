@@ -7,8 +7,8 @@ import (
 	"time"
 	"unicode"
 
-	"sardu/internal/classify"
-	"sardu/internal/sys"
+	"beeruva/internal/classify"
+	"beeruva/internal/sys"
 )
 
 var camel = regexp.MustCompile(`([a-z])([A-Z])`)

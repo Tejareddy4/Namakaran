@@ -1,4 +1,4 @@
-Sardu includes the open-source libraries below.
+Beeruva includes the open-source libraries below.
 
 ======================================================================
 Go standard library 

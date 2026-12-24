@@ -1,21 +1,23 @@
-# Sardu
+# Beeruva
 
 A small Windows app that keeps folders tidy. It finds copies, gives unclear files proper names, sorts them into folders and finds them again. Everything runs on your computer.
 
-"Sardu" (సర్దు) is Telugu for "arrange". Change it if you prefer another name.
+"Beeruva" (బీరువా) is Telugu for the steel almirah where families lock away their important papers.
+
+It was called Sardu at first. If you used it under that name, quit the old app and open this one: your settings, history and sorted files carry over.
 
 ## Use it
 
-1. Run `Sardu.exe`. It is not code-signed, so Windows may warn you: choose **More info**, then **Run anyway**.
+1. Run `Beeruva.exe`. It is not code-signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 2. Pick a folder, such as Downloads.
 3. Check the suggestions, then press **Move**. Nothing moves before that, and **History** can undo any move.
-4. Closing the window leaves Sardu in the tray near the clock. To stop it, right-click the icon and choose **Quit**.
+4. Closing the window leaves Beeruva in the tray near the clock. To stop it, right-click the icon and choose **Quit**.
 
-Sorted files go to `C:\Users\<you>\Sardu Library`. You can change that in Settings.
+Sorted files go to `C:\Users\<you>\Beeruva Library`. You can change that in Settings.
 
 ## Local AI (optional)
 
-Sardu works without AI. Its built-in rules recognise about 50 kinds of documents. A small model helps to name the rest, such as "Wedding guest arrangements for Kavya".
+Beeruva works without AI. Its built-in rules recognise about 50 kinds of documents. A small model helps to name the rest, such as "Wedding guest arrangements for Kavya".
 
     powershell -ExecutionPolicy Bypass -File setup-ai.ps1
 
@@ -33,7 +35,7 @@ The AI writes names only. Models this small chose wrong folders too often in tes
 
 ## Limits of version 1
 
-- Scanned PDFs and photos of documents have no readable text, so Sardu cannot recognise them yet (OCR is the next step).
+- Scanned PDFs and photos of documents have no readable text, so Beeruva cannot recognise them yet (OCR is the next step).
 - Old `.doc`, `.xls` and `.ppt` files are sorted by name only.
 - Search uses words plus common synonyms (cv = resume, bill = invoice). It does not use AI.
 
@@ -53,7 +55,7 @@ The AI writes names only. Models this small chose wrong folders too often in tes
 Go 1.27, SQLite with full-text search, no CGO and no Node.
 
     go test ./...
-    go build -trimpath -ldflags "-s -w -H=windowsgui" -o Sardu.exe .
+    go build -trimpath -ldflags "-s -w -H=windowsgui" -o Beeruva.exe .
 
 From Linux or macOS, add `GOOS=windows GOARCH=amd64 CGO_ENABLED=0` before `go build`.
 

@@ -1,4 +1,4 @@
-// Sardu keeps folders tidy: it finds copies, gives files clear names, sorts them and finds them again.
+// Beeruva keeps folders tidy: it finds copies, gives files clear names, sorts them and finds them again.
 // Everything runs on this computer.
 package main
 
@@ -7,21 +7,24 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"time"
 
 	"fyne.io/systray"
 
-	"sardu/internal/engine"
-	"sardu/internal/extract"
-	"sardu/internal/server"
-	"sardu/internal/sys"
+	"beeruva/internal/engine"
+	"beeruva/internal/extract"
+	"beeruva/internal/server"
+	"beeruva/internal/sys"
 )
 
 //go:embed web
@@ -30,7 +33,7 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-const version = "1.0.0"
+const version = "1.1.0"
 
 type instance struct {
 	Port   int
@@ -42,7 +45,7 @@ func main() {
 		extract.RunWorker()
 		return
 	}
-	data := flag.String("data", sys.DataDir(), "folder for Sardu's own files")
+	data := flag.String("data", sys.DataDir(), "folder for Beeruva's own files")
 	background := flag.Bool("background", false, "start without opening the window")
 	headless := flag.Bool("headless", false, "no tray icon; print the address instead")
 	port := flag.Int("port", 0, "fixed port, 0 for any free one")
@@ -52,13 +55,17 @@ func main() {
 	debug.SetMemoryLimit(120 << 20)
 	sys.LowerPriority()
 
+	if !adoptOld(*data) {
+		sys.Alert("Beeruva", "Beeruva is the new name of Sardu, and the old app is still running.\n\nRight-click its icon near the clock, choose Quit, then open Beeruva again. Your settings and history will carry over.")
+		os.Exit(1)
+	}
 	lock := filepath.Join(*data, "running.json")
 	if wakeOther(lock) {
 		return
 	}
 	e, err := engine.Open(*data)
 	if err != nil {
-		sys.Alert("Sardu", "Sardu could not open its index in "+*data+".\n\n"+err.Error())
+		sys.Alert("Beeruva", "Beeruva could not open its index in "+*data+".\n\n"+err.Error())
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -70,7 +77,7 @@ func main() {
 	s.Quit = quit
 	p, err := s.Start(*port)
 	if err != nil {
-		sys.Alert("Sardu", "Sardu could not start.\n\n"+err.Error())
+		sys.Alert("Beeruva", "Beeruva could not start.\n\n"+err.Error())
 		os.Exit(1)
 	}
 	b, _ := json.Marshal(instance{p, s.Secret})
@@ -95,10 +102,51 @@ func main() {
 	systray.Run(func() { tray(e, s, quit, done) }, end)
 }
 
+// adoptOld takes over the index and history from the app's first name, Sardu.
+// It returns false when the old app still has them open.
+func adoptOld(data string) bool {
+	old := filepath.Join(filepath.Dir(data), "Sardu")
+	if runtime.GOOS != "windows" {
+		old = filepath.Join(filepath.Dir(data), "sardu")
+	}
+	if data != sys.DataDir() {
+		return true
+	}
+	defer sys.MoveAutostart("Sardu")
+	if _, err := os.Stat(data); err == nil {
+		return true
+	}
+	if _, err := os.Stat(old); err != nil {
+		return true
+	}
+	if answers(filepath.Join(old, "running.json"), "Sardu") || os.Rename(old, data) != nil {
+		return false
+	}
+	os.Remove(filepath.Join(data, "running.json"))
+	return true
+}
+
+// answers reports whether an app with that name is running at the address saved in its lock file.
+func answers(lock, name string) bool {
+	b, err := os.ReadFile(lock)
+	var i instance
+	if err != nil || json.Unmarshal(b, &i) != nil || i.Port == 0 {
+		return false
+	}
+	c := http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	res, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/", i.Port))
+	if err != nil {
+		return false
+	}
+	defer res.Body.Close()
+	page, _ := io.ReadAll(io.LimitReader(res.Body, 400))
+	return strings.Contains(string(page), name)
+}
+
 func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 	systray.SetIcon(icon)
-	systray.SetTooltip("Sardu")
-	open := systray.AddMenuItem("Open Sardu", "")
+	systray.SetTooltip("Beeruva")
+	open := systray.AddMenuItem("Open Beeruva", "")
 	scan := systray.AddMenuItem("Scan now", "")
 	systray.AddSeparator()
 	stop := systray.AddMenuItem("Quit", "")
@@ -119,11 +167,11 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 				return
 			case <-t.C:
 				st := e.Status()
-				tip := "Sardu: all tidy"
+				tip := "Beeruva: all tidy"
 				if n := st.Sort + st.Copies; n == 1 {
-					tip = "Sardu: 1 file waiting"
+					tip = "Beeruva: 1 file waiting"
 				} else if n > 1 {
-					tip = fmt.Sprintf("Sardu: %d files waiting", n)
+					tip = fmt.Sprintf("Beeruva: %d files waiting", n)
 				}
 				if tip != last {
 					systray.SetTooltip(tip)
@@ -134,7 +182,7 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 	}()
 }
 
-// wakeOther asks an already running Sardu to open its window.
+// wakeOther asks an already running Beeruva to open its window.
 func wakeOther(lock string) bool {
 	b, err := os.ReadFile(lock)
 	if err != nil {
@@ -145,7 +193,7 @@ func wakeOther(lock string) bool {
 		return false
 	}
 	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/show", i.Port), nil)
-	r.Header.Set("X-Sardu", i.Secret)
+	r.Header.Set("X-Beeruva", i.Secret)
 	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	res, err := c.Do(r)
 	if err != nil {

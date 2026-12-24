@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"sardu/internal/classify"
-	"sardu/internal/extract"
-	"sardu/internal/sys"
+	"beeruva/internal/classify"
+	"beeruva/internal/extract"
+	"beeruva/internal/sys"
 )
 
 const (
@@ -32,7 +32,7 @@ var skipDirs = map[string]bool{"node_modules": true, "appdata": true, "$recycle.
 var projectMarks = map[string]bool{".git": true, "package.json": true, "pom.xml": true, "build.gradle": true, "go.mod": true, "cargo.toml": true,
 	"pyproject.toml": true, "requirements.txt": true, "composer.json": true, "wp-config.php": true, "manage.py": true}
 
-var halfDone = map[string]bool{"crdownload": true, "part": true, "partial": true, "tmp": true, "download": true, "opdownload": true, "sardu-part": true}
+var halfDone = map[string]bool{"crdownload": true, "part": true, "partial": true, "tmp": true, "download": true, "opdownload": true, "beeruva-part": true, "sardu-part": true}
 var neverMove = map[string]bool{"lnk": true, "url": true, "ini": true, "sys": true, "dll": true, "db": true, "pst": true, "ost": true}
 
 // Scan asks for a scan. A scan the person asked for runs at full speed.

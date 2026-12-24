@@ -22,7 +22,7 @@ import (
 	"time"
 	"unicode"
 
-	"sardu/internal/sys"
+	"beeruva/internal/sys"
 )
 
 // ErrNotLocal is returned for any address outside this computer.

@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"sardu/internal/sys"
+	"beeruva/internal/sys"
 )
 
 type request struct {

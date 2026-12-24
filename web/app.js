@@ -24,7 +24,7 @@ async function post(u, body) {
   return done(await fetch('/api/' + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
 }
 async function done(r) {
-  if (r.status === 403) throw new Error('This window has expired. Open Sardu again from its icon.');
+  if (r.status === 403) throw new Error('This window has expired. Open Beeruva again from its icon.');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'Something went wrong.');
   return j;
@@ -74,7 +74,7 @@ async function poll() {
       status = await get('status');
       state(); tabs();
       if (view === 'tidy' && !editing && !status.busy && (status.last !== seenLast || old.busy || old.sort !== status.sort || old.copies !== status.copies)) { seenLast = status.last; await tidy(); }
-    } catch (e) { $('#state').textContent = 'Sardu is not running'; }
+    } catch (e) { $('#state').textContent = 'Beeruva is not running'; }
   }
   setTimeout(poll, status.busy ? 900 : 4000);
 }
@@ -100,8 +100,8 @@ function drawTidy() {
     return;
   }
   const words = {
-    ready: 'Sardu is confident about these. Untick or edit anything that looks wrong.',
-    check: 'Sardu is not sure about these. Tick the ones you agree with, or edit them first.',
+    ready: 'Beeruva is confident about these. Untick or edit anything that looks wrong.',
+    check: 'Beeruva is not sure about these. Tick the ones you agree with, or edit them first.',
     copies: 'Exact copies are ticked. Look-alike photos are not, so check those yourself. Copies go to a folder named _Duplicates and are never deleted.',
   };
   const names = { ready: 'Ready', check: 'Check these', copies: 'Copies' };
@@ -180,7 +180,7 @@ async function refresh() { status = await get('status'); state(); tabs(); await 
 async function welcome() {
   const b = await get('browse');
   show(h('div', { class: 'start' }, h('h2', {}, 'Which folder gets messy?'),
-    h('p', { class: 'lead' }, 'Pick one to start. Sardu reads it and suggests names and folders. It moves nothing until you agree, and your files never leave this computer.'),
+    h('p', { class: 'lead' }, 'Pick one to start. Beeruva reads it and suggests names and folders. It moves nothing until you agree, and your files never leave this computer.'),
     h('div', { class: 'cabinet' }, ...b.dirs.filter(d => !/^([A-Z]:\\|\/)$/.test(d.name)).slice(0, 6).map(d =>
       h('button', { onclick: guard(async () => { await post('folders/add', { path: d.path }); await refresh(); }) }, h('span', { class: 'plate' }, d.name)))),
     h('button', { class: 'btn', onclick: () => choose('Pick a folder to tidy', guard(async p => { await post('folders/add', { path: p }); await refresh(); })) }, 'Pick another folder')));
@@ -195,7 +195,7 @@ async function find() {
   const count = r.length === 80 ? 'First 80 files' : files(r.length);
   if (!q && !shelf) {
     return show(h('h2', {}, 'Find'),
-      h('p', { class: 'lead' }, 'Type in the box at the top. Sardu looks at names, folders and the text inside files. You can say things like “payslip last month” or “photo march”.'),
+      h('p', { class: 'lead' }, 'Type in the box at the top. Beeruva looks at names, folders and the text inside files. You can say things like “payslip last month” or “photo march”.'),
       cabinet(all, ''), r.length > 0 && h('h3', {}, 'Newest files'), hits(r.slice(0, 12)));
   }
   show(h('h2', {}, shelf ? label(shelf) : 'Find'),
@@ -263,17 +263,17 @@ async function settings() {
       h('p', {}, h('strong', {}, s.library)), s.cloudy && h('p', { class: 'note small' }, 'This folder looks like it is copied to the internet by OneDrive or a similar app. Pick a folder outside it to keep your files only on this computer.'),
       h('button', { class: 'btn', onclick: () => choose('Pick where sorted files go', guard(async p => { await post('settings', { settings: { library: p } }); await refresh(); })) }, 'Change'),
       h('p', { class: 'small soft' }, 'Sorted files go here. Changing it does not move files that are already sorted.')),
-    part('Names', radio('unclear', 'Rename only unclear names, such as “scan0042”'), radio('all', 'Rename every document Sardu recognises'), radio('never', 'Never rename, only sort')),
+    part('Names', radio('unclear', 'Rename only unclear names, such as “scan0042”'), radio('all', 'Rename every document Beeruva recognises'), radio('never', 'Never rename, only sort')),
     part('Your own rules', h('label', { class: 'field' }, 'One per line: a word in the file = the folder it belongs in', rules), h('button', { class: 'btn', onclick: () => save({ rules: rules.value }) }, 'Save rules')),
     part('Local AI',
       h('label', { class: 'field' }, 'Writes better names for unusual documents', h('select', { onchange: e => save({ ai: e.target.value }) },
         h('option', { value: '' }, 'Off (built-in rules only)'), ...m.models.map(x => h('option', { value: x.id, selected: x.id === s.ai }, `${x.name}, ${size(x.mb * 1e6)}`)))),
-      !m.models.length && h('p', { class: 'small soft' }, 'No AI model was found on this computer. Sardu works fine without one. To add one, run setup-ai.ps1 or install Ollama, then come back here.'),
+      !m.models.length && h('p', { class: 'small soft' }, 'No AI model was found on this computer. Beeruva works fine without one. To add one, run setup-ai.ps1 or install Ollama, then come back here.'),
       s.ai && h('button', { class: 'btn', onclick: guard(async () => { await post('ainow'); toast('The local AI is working through your unclear files.'); }) }, 'Name unclear files now'),
       h('p', { class: 'small soft' }, `It loads only when needed and closes itself after. Free memory now: ${size(m.free * 1048576)}.`)),
     part('This computer',
       s.canAutostart && h('label', { class: 'opt' }, h('input', { type: 'checkbox', checked: s.autostart, onchange: e => save({ autostart: e.target.checked ? '1' : '0' }) }), h('span', {}, 'Start quietly when I sign in to Windows')),
-      h('button', { class: 'btn', onclick: guard(async () => { await post('quit'); show(h('h2', {}, 'Sardu has stopped'), h('p', { class: 'lead' }, 'You can close this window. Open Sardu again from its icon.')); $('#tabs').replaceChildren(); }) }, 'Quit Sardu'),
+      h('button', { class: 'btn', onclick: guard(async () => { await post('quit'); show(h('h2', {}, 'Beeruva has stopped'), h('p', { class: 'lead' }, 'You can close this window. Open Beeruva again from its icon.')); $('#tabs').replaceChildren(); }) }, 'Quit Beeruva'),
       h('p', { class: 'small soft' }, `Version ${s.version}. Its index is in ${s.data}.`)));
 }
 

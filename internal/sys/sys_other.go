@@ -26,6 +26,7 @@ func IdleSeconds() int                { return 3600 }
 func OnBattery() bool                 { return false }
 func Autostart() bool                 { return false }
 func SetAutostart(bool) error         { return nil }
+func MoveAutostart(string)            {}
 func Alert(string, string)            {}
 func Drives() []string                { return []string{"/"} }
 func CanAutostart() bool              { return false }
@@ -48,7 +49,7 @@ func FreeRAMMB() int {
 
 func DataDir() string {
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".local", "share", "sardu")
+	return filepath.Join(h, ".local", "share", "beeruva")
 }
 
 // MoveNoReplace moves a file and fails if the target already exists.

@@ -10,8 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"sardu/internal/classify"
-	"sardu/internal/sys"
+	"beeruva/internal/classify"
+	"beeruva/internal/sys"
 )
 
 // Outcome reports what a move or an undo did.
@@ -147,7 +147,7 @@ func moveFile(src, dst string) error {
 	if err == nil || !sys.IsOtherDrive(err) {
 		return err
 	}
-	tmp := dst + ".sardu-part"
+	tmp := dst + ".beeruva-part"
 	if err := copyFile(src, tmp); err != nil {
 		os.Remove(tmp)
 		return err
@@ -284,11 +284,11 @@ func (e *Engine) recover() {
 	for _, m := range list {
 		_, s := os.Lstat(m.src)
 		_, d := os.Lstat(m.dst)
-		os.Remove(m.dst + ".sardu-part")
+		os.Remove(m.dst + ".beeruva-part")
 		if s != nil && d == nil {
 			e.DB.Exec(`UPDATE moves SET state='done' WHERE id=?`, m.id)
 		} else {
-			e.DB.Exec(`UPDATE moves SET state='failed',note='Sardu was closed before this file was moved' WHERE id=?`, m.id)
+			e.DB.Exec(`UPDATE moves SET state='failed',note='Beeruva was closed before this file was moved' WHERE id=?`, m.id)
 		}
 	}
 }

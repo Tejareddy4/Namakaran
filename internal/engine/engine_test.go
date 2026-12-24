@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"sardu/internal/extract"
+	"beeruva/internal/extract"
 )
 
 func TestMain(m *testing.M) {

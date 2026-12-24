@@ -130,7 +130,7 @@ func Autostart() bool {
 		return false
 	}
 	defer k.Close()
-	v, _, err := k.GetStringValue("Sardu")
+	v, _, err := k.GetStringValue("Beeruva")
 	return err == nil && v != ""
 }
 
@@ -141,7 +141,7 @@ func SetAutostart(on bool) error {
 	}
 	defer k.Close()
 	if !on {
-		if err := k.DeleteValue("Sardu"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		if err := k.DeleteValue("Beeruva"); err != nil && !errors.Is(err, registry.ErrNotExist) {
 			return err
 		}
 		return nil
@@ -150,7 +150,19 @@ func SetAutostart(on bool) error {
 	if err != nil {
 		return err
 	}
-	return k.SetStringValue("Sardu", `"`+exe+`" --background`)
+	return k.SetStringValue("Beeruva", `"`+exe+`" --background`)
+}
+
+// MoveAutostart replaces a "start with Windows" entry left by an older name of the app.
+func MoveAutostart(old string) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE|registry.SET_VALUE)
+	if err != nil {
+		return
+	}
+	defer k.Close()
+	if _, _, err := k.GetStringValue(old); err == nil && k.DeleteValue(old) == nil {
+		SetAutostart(true)
+	}
 }
 
 func Alert(title, text string) {
@@ -175,10 +187,10 @@ func Drives() []string {
 
 func DataDir() string {
 	if d := os.Getenv("LOCALAPPDATA"); d != "" {
-		return filepath.Join(d, "Sardu")
+		return filepath.Join(d, "Beeruva")
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, "AppData", "Local", "Sardu")
+	return filepath.Join(h, "AppData", "Local", "Beeruva")
 }
 
 func long(p string) string {

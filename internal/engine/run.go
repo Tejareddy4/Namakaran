@@ -8,9 +8,9 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
-	"sardu/internal/ai"
-	"sardu/internal/classify"
-	"sardu/internal/sys"
+	"beeruva/internal/ai"
+	"beeruva/internal/classify"
+	"beeruva/internal/sys"
 )
 
 // Run is the background loop. It sleeps until a watched folder changes, a scan is asked for, or half an hour passes.
