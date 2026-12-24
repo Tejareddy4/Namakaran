@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sardu</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="bar">
+    <h1 class="brand">Sardu</h1>
+    <form class="find" id="find" role="search">
+      <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Find a file, like “bank statement November”" aria-label="Find a file">
+    </form>
+    <p class="state" id="state" role="status"></p>
+  </div>
+  <nav class="tabs" id="tabs" aria-label="Sections"></nav>
+</header>
+<main id="main" tabindex="-1"></main>
+<div class="toast" id="toast" role="alert" hidden></div>
+<dialog id="picker" aria-labelledby="pickTitle"></dialog>
+<datalist id="shelves"></datalist>
+<script src="/app.js"></script>
+</body>
+</html>

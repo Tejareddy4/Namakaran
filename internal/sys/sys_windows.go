@@ -1,0 +1,222 @@
+//go:build windows
+
+package sys
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
+)
+
+const (
+	attrHidden       = 0x2
+	attrSystem       = 0x4
+	attrOffline      = 0x1000
+	attrRecallOpen   = 0x40000
+	attrRecallAccess = 0x400000
+	createNoWindow   = 0x08000000
+	runKey           = `Software\Microsoft\Windows\CurrentVersion\Run`
+)
+
+var (
+	user32           = windows.NewLazySystemDLL("user32.dll")
+	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
+	getLastInput     = user32.NewProc("GetLastInputInfo")
+	getTickCount     = kernel32.NewProc("GetTickCount")
+	getPower         = kernel32.NewProc("GetSystemPowerStatus")
+	globalMemory     = kernel32.NewProc("GlobalMemoryStatusEx")
+	setPriorityClass = kernel32.NewProc("SetPriorityClass")
+)
+
+func attrs(info fs.FileInfo) uint32 {
+	if d, ok := info.Sys().(*syscall.Win32FileAttributeData); ok {
+		return d.FileAttributes
+	}
+	return 0
+}
+
+func hiddenOrSystem(i fs.FileInfo) bool { return attrs(i)&(attrHidden|attrSystem) != 0 }
+
+// CloudOnly is true for OneDrive files that are not on the disk. Reading one would download it.
+func CloudOnly(i fs.FileInfo) bool {
+	return attrs(i)&(attrOffline|attrRecallOpen|attrRecallAccess) != 0
+}
+
+func shellOpen(target string) error {
+	t, err := windows.UTF16PtrFromString(target)
+	if err != nil {
+		return err
+	}
+	verb, _ := windows.UTF16PtrFromString("open")
+	return windows.ShellExecute(0, verb, t, nil, nil, windows.SW_SHOWNORMAL)
+}
+
+func OpenFile(p string) error { return shellOpen(p) }
+
+func Reveal(p string) error {
+	c := exec.Command("explorer.exe")
+	c.SysProcAttr = &syscall.SysProcAttr{CmdLine: `explorer.exe /select,"` + p + `"`}
+	return c.Start()
+}
+
+// OpenUI opens the screen in a plain Edge window, or in the default browser if Edge is missing.
+func OpenUI(url string) error {
+	for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
+		exe := filepath.Join(os.Getenv(env), "Microsoft", "Edge", "Application", "msedge.exe")
+		if _, err := os.Stat(exe); err == nil {
+			if exec.Command(exe, "--app="+url, "--window-size=1160,800").Start() == nil {
+				return nil
+			}
+		}
+	}
+	return shellOpen(url)
+}
+
+func LowerPriority() {
+	setPriorityClass.Call(uintptr(windows.CurrentProcess()), windows.BELOW_NORMAL_PRIORITY_CLASS)
+}
+
+// Quiet hides the console window of a helper process and gives it the lowest priority.
+func Quiet(c *exec.Cmd) {
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | windows.IDLE_PRIORITY_CLASS}
+}
+
+func IdleSeconds() int {
+	var li struct{ size, time uint32 }
+	li.size = uint32(unsafe.Sizeof(li))
+	if r, _, _ := getLastInput.Call(uintptr(unsafe.Pointer(&li))); r == 0 {
+		return 0
+	}
+	now, _, _ := getTickCount.Call()
+	return int(uint32(now)-li.time) / 1000
+}
+
+func OnBattery() bool {
+	var s struct {
+		AC, Flag, Percent, Sys byte
+		Life, Full             uint32
+	}
+	if r, _, _ := getPower.Call(uintptr(unsafe.Pointer(&s))); r == 0 {
+		return false
+	}
+	return s.AC == 0
+}
+
+func FreeRAMMB() int {
+	var m struct {
+		Length, Load                                             uint32
+		TotalPhys, AvailPhys, TotalPage, AvailPage, TV, AV, AExt uint64
+	}
+	m.Length = uint32(unsafe.Sizeof(m))
+	if r, _, _ := globalMemory.Call(uintptr(unsafe.Pointer(&m))); r == 0 {
+		return 0
+	}
+	return int(m.AvailPhys >> 20)
+}
+
+func CanAutostart() bool { return true }
+
+func Autostart() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, err := k.GetStringValue("Sardu")
+	return err == nil && v != ""
+}
+
+func SetAutostart(on bool) error {
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, runKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer k.Close()
+	if !on {
+		if err := k.DeleteValue("Sardu"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	return k.SetStringValue("Sardu", `"`+exe+`" --background`)
+}
+
+func Alert(title, text string) {
+	t, _ := windows.UTF16PtrFromString(title)
+	m, _ := windows.UTF16PtrFromString(text)
+	windows.MessageBox(0, m, t, windows.MB_OK|windows.MB_ICONINFORMATION)
+}
+
+func Drives() []string {
+	mask, err := windows.GetLogicalDrives()
+	if err != nil {
+		return []string{`C:\`}
+	}
+	var out []string
+	for i := 0; i < 26; i++ {
+		if mask&(1<<i) != 0 {
+			out = append(out, string(rune('A'+i))+`:\`)
+		}
+	}
+	return out
+}
+
+func DataDir() string {
+	if d := os.Getenv("LOCALAPPDATA"); d != "" {
+		return filepath.Join(d, "Sardu")
+	}
+	h, _ := os.UserHomeDir()
+	return filepath.Join(h, "AppData", "Local", "Sardu")
+}
+
+func long(p string) string {
+	if len(p) < 240 || strings.HasPrefix(p, `\\?\`) {
+		return p
+	}
+	if strings.HasPrefix(p, `\\`) {
+		return `\\?\UNC\` + p[2:]
+	}
+	return `\\?\` + p
+}
+
+// MoveNoReplace moves a file and fails if the target already exists.
+func MoveNoReplace(src, dst string) error {
+	s, err := windows.UTF16PtrFromString(long(src))
+	if err != nil {
+		return err
+	}
+	d, err := windows.UTF16PtrFromString(long(dst))
+	if err != nil {
+		return err
+	}
+	return windows.MoveFileEx(s, d, windows.MOVEFILE_WRITE_THROUGH)
+}
+
+func IsOtherDrive(err error) bool { return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) }
+
+func ProtectedFolder(p string) string {
+	if v := filepath.VolumeName(p); len(PathKey(p)) <= len(v)+1 {
+		return "Choose a folder, not the whole drive."
+	}
+	for _, env := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"} {
+		if d := os.Getenv(env); d != "" && Inside(p, d) {
+			return "That folder belongs to Windows or your programs."
+		}
+	}
+	if h, _ := os.UserHomeDir(); h != "" && Inside(h, p) {
+		return "Choose a folder inside your user folder, such as Downloads."
+	}
+	return ""
+}
