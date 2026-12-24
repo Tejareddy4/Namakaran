@@ -51,12 +51,12 @@ func main() {
 	background := flag.Bool("background", false, "start without opening the window")
 	headless := flag.Bool("headless", false, "no tray icon; print the address instead")
 	port := flag.Int("port", 0, "fixed port, 0 for any free one")
-	stopOnly := flag.Bool("quit", false, "close the Beeruva that is running, if any")
+	stopOnly := flag.Bool("quit", false, "close this copy of Beeruva, if it is running")
 	replace := flag.Bool("replace", false, "close other copies and move them to the Recycle Bin")
 	flag.Parse()
 	lock := filepath.Join(*data, "running.json")
 	if *stopOnly || *replace { // used by the installer
-		old := closeOthers(lock, *data == sys.DataDir())
+		old := closeOthers(lock, *data == sys.DataDir(), !*replace)
 		if *replace {
 			recycleOld(old)
 		}
@@ -74,7 +74,7 @@ func main() {
 		if !sys.Ask("Beeruva", "An older Beeruva is running. Replace it with version "+version+"?\n\nYour folders and history are kept. The old app goes to the Recycle Bin.") {
 			return
 		}
-		recycleOld(closeOthers(lock, *data == sys.DataDir()))
+		recycleOld(closeOthers(lock, *data == sys.DataDir(), false))
 	}
 	if tellOther(lock, "/show") {
 		return
@@ -244,11 +244,20 @@ func tellOther(lock, what string) bool {
 }
 
 // closeOthers closes every running copy and returns where they were started from. A copy that uses another data
-// folder is a test, so with a data folder of its own a test never touches the real app.
-func closeOthers(lock string, real bool) (exes []string) {
+// folder is a test, so with a data folder of its own a test never touches the real app. With mine, copies in other
+// folders are left running: the setup first frees its own folder, then --replace has to find those to remove them.
+func closeOthers(lock string, real, mine bool) (exes []string) {
 	var list []sys.Copy
 	if real {
-		list = sys.Others()
+		me, _ := os.Executable()
+		for _, c := range sys.Others() {
+			if !mine || sys.PathKey(c.Exe) == sys.PathKey(me) {
+				list = append(list, c)
+			}
+		}
+		if mine && len(list) == 0 {
+			return nil
+		}
 	}
 	wait := time.Second
 	if tellOther(lock, "/stop") {
