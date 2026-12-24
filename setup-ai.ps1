@@ -13,6 +13,9 @@ $name   = 'Qwen3.5-0.8B-Q4_K_M.gguf'
 $model  = "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/6ab461498e2023f6e3c1baea90a8f0fe38ab64d0/$name"
 $sha    = 'BD258782E35F7F458F8ACED1ADC053E6E92E89BC735BA3BE89D38A06121DC517'
 
+if ((Test-Path (Join-Path $env:LOCALAPPDATA 'Sardu')) -and -not (Test-Path (Join-Path $env:LOCALAPPDATA 'Beeruva'))) {
+    throw 'Open Beeruva once first, so it can carry over your Sardu settings. Then run this again.'
+}
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
 if (-not (Test-Path (Join-Path $dir 'llama-server.exe'))) {
