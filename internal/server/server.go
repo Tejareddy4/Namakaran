@@ -177,7 +177,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	get("/api/shelves", func(*http.Request) any { return e.Shelves() })
 	get("/api/search", func(r *http.Request) any {
 		q := r.URL.Query()
-		return e.Search(q.Get("q"), q.Get("folder"), 80)
+		return e.Search(q.Get("q"), q.Get("folder"), 200)
 	})
 	get("/api/models", func(*http.Request) any {
 		return map[string]any{"models": e.AI.Models(), "dir": e.AI.Dir, "free": sys.FreeRAMMB()}

@@ -10,8 +10,9 @@ It was called Sardu at first. If you used it under that name, quit the old app a
 
 1. Run `Beeruva.exe`. It is not code-signed, so Windows may warn you: choose **More info**, then **Run anyway**.
 2. Pick a folder, such as Downloads.
-3. Check the suggestions, then press **Move**. Nothing moves before that, and **History** can undo any move.
-4. Closing the window leaves Beeruva in the tray near the clock. To stop it, right-click the icon and choose **Quit**.
+3. **Ready to move** lists what Beeruva is sure about, and **Needs a look** lists the rest. Select a file to see why, open it, or change its name and folder.
+4. Press **Move files**. Nothing moves before that, and **History** can undo any move.
+5. Closing the window leaves Beeruva in the tray near the clock. To stop it, right-click the icon and choose **Quit**.
 
 Sorted files go to `C:\Users\<you>\Beeruva Library`. You can change that in Settings.
 
@@ -50,7 +51,7 @@ The AI writes names only. Models this small chose wrong folders too often in tes
 | `internal/ai` | Talks to the local model |
 | `internal/server` | Local backend for the screen |
 | `internal/sys` | Windows-specific code |
-| `web` | The screen: plain HTML, CSS and JavaScript |
+| `web` | The screen: plain HTML, CSS and JavaScript. Follows the ideas in Apple's Human Interface Guidelines, with its own colours and icons |
 
 Go 1.27, SQLite with full-text search, no CGO and no Node.
 

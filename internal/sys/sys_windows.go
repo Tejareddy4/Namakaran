@@ -72,7 +72,7 @@ func OpenUI(url string) error {
 	for _, env := range []string{"ProgramFiles(x86)", "ProgramFiles"} {
 		exe := filepath.Join(os.Getenv(env), "Microsoft", "Edge", "Application", "msedge.exe")
 		if _, err := os.Stat(exe); err == nil {
-			if exec.Command(exe, "--app="+url, "--window-size=1160,800").Start() == nil {
+			if exec.Command(exe, "--app="+url, "--window-size=1220,720").Start() == nil {
 				return nil
 			}
 		}

@@ -30,6 +30,7 @@ type Found struct {
 	ID     int64  `json:"id"`
 	Name   string `json:"name"`
 	Folder string `json:"folder"`
+	Path   string `json:"path"`
 	Lib    bool   `json:"lib"`
 	Kind   string `json:"kind"`
 	Ext    string `json:"ext"`
@@ -156,6 +157,7 @@ func (e *Engine) found(q string, a []any, lib string) []Found {
 			continue
 		}
 		f.At = ns / 1e9
+		f.Path = filepath.Join(f.Folder, f.Name)
 		if sys.Inside(f.Folder, lib) {
 			f.Lib = true
 			if rel, err := filepath.Rel(lib, f.Folder); err == nil {

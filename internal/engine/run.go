@@ -171,7 +171,10 @@ type Status struct {
 	Last    int64  `json:"last"`
 	Files   int    `json:"files"`
 	Sort    int    `json:"sort"`
+	Ready   int    `json:"ready"`
+	Check   int    `json:"check"`
 	Copies  int    `json:"copies"`
+	Kept    int    `json:"kept"`
 	Library string `json:"library"`
 	AIError string `json:"aiError"`
 	Folders int    `json:"folders"`
@@ -185,6 +188,8 @@ func (e *Engine) Status() Status {
 	e.prog.Unlock()
 	e.DB.QueryRow(`SELECT COUNT(*) FROM files`).Scan(&s.Files)
 	e.DB.QueryRow(`SELECT COALESCE(SUM(kind='sort'),0),COALESCE(SUM(kind<>'sort'),0) FROM plans WHERE skipped=0`).Scan(&s.Sort, &s.Copies)
+	e.DB.QueryRow(`SELECT COALESCE(SUM(skipped=0 AND kind='sort' AND (score>=70 OR edited=1)),0),COALESCE(SUM(skipped=1),0) FROM plans`).Scan(&s.Ready, &s.Kept)
+	s.Check = s.Sort - s.Ready
 	e.DB.QueryRow(`SELECT COUNT(*) FROM folders`).Scan(&s.Folders)
 	return s
 }
@@ -202,19 +207,20 @@ type Suggestion struct {
 	Source string `json:"source"`
 	Size   int64  `json:"size"`
 	Edited bool   `json:"edited"`
+	Type   string `json:"type"`
 }
 
 // Suggestions lists everything waiting for a decision.
 func (e *Engine) Suggestions(skipped bool) []Suggestion {
 	out := []Suggestion{}
-	r, err := e.DB.Query(`SELECT f.id,f.name,f.dir,p.kind,p.folder,p.name,p.why,p.score,p.source,f.size,p.edited FROM plans p JOIN files f ON f.id=p.file WHERE p.skipped=? ORDER BY p.folder,p.score DESC,f.name`, skipped)
+	r, err := e.DB.Query(`SELECT f.id,f.name,f.dir,p.kind,p.folder,p.name,p.why,p.score,p.source,f.size,p.edited,f.kind FROM plans p JOIN files f ON f.id=p.file WHERE p.skipped=? ORDER BY p.folder,p.score DESC,f.name`, skipped)
 	if err != nil {
 		return out
 	}
 	defer r.Close()
 	for r.Next() {
 		var s Suggestion
-		if r.Scan(&s.ID, &s.Old, &s.In, &s.Kind, &s.Folder, &s.Name, &s.Why, &s.Score, &s.Source, &s.Size, &s.Edited) == nil {
+		if r.Scan(&s.ID, &s.Old, &s.In, &s.Kind, &s.Folder, &s.Name, &s.Why, &s.Score, &s.Source, &s.Size, &s.Edited, &s.Type) == nil {
 			out = append(out, s)
 		}
 	}
