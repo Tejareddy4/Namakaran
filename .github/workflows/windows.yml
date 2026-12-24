@@ -1,0 +1,71 @@
+name: Windows
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  build: # the files that people download
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: sudo apt-get update -qq && sudo apt-get install -yqq nsis zip
+      - id: build
+        run: ./build.sh && echo "version=$(cat dist/version)" >> "$GITHUB_OUTPUT" && rm dist/version
+      - name: Older versions, for the update test
+        env: { GOOS: windows, GOARCH: amd64, CGO_ENABLED: 0 }
+        run: |
+          mkdir dist/test
+          go build -trimpath -ldflags "-X main.version=2.0.9 -X beeruva/internal/update.feed=http://127.0.0.1:8099/latest.json -X beeruva/internal/update.files=http://127.0.0.1:8099/" -o dist/test/older.exe .
+          git worktree add ../v1 73e4302
+          cd ../v1 && go build -trimpath -o "$GITHUB_WORKSPACE/dist/test/v1.exe" .
+      - uses: actions/upload-artifact@v4
+        with: { name: beeruva, path: dist, retention-days: 3 }
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version-file: go.mod }
+      - run: go vet ./...
+      - run: go test ./...
+  try: # the real installer and app, used the way a person would
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: beeruva, path: dist }
+      - run: python installer/smoke.py dist ${{ needs.build.outputs.version }}
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, test, try]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: beeruva, path: dist }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          [ "$TAG" = "v$VERSION" ] || { echo "The tag is $TAG, but main.go says $VERSION"; exit 1; }
+          cd dist && gh release create "$TAG" Beeruva-Setup.exe Beeruva-portable.zip SHA256SUMS.txt --title "Beeruva $VERSION" --generate-notes

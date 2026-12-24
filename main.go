@@ -25,6 +25,7 @@ import (
 	"beeruva/internal/extract"
 	"beeruva/internal/server"
 	"beeruva/internal/sys"
+	"beeruva/internal/update"
 )
 
 //go:embed web
@@ -33,7 +34,7 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-const version = "2.0.0"
+var version = "2.1.0" // a variable, so the update test can build an older one
 
 type instance struct {
 	Port    int
@@ -50,7 +51,17 @@ func main() {
 	background := flag.Bool("background", false, "start without opening the window")
 	headless := flag.Bool("headless", false, "no tray icon; print the address instead")
 	port := flag.Int("port", 0, "fixed port, 0 for any free one")
+	stopOnly := flag.Bool("quit", false, "close the Beeruva that is running, if any")
+	replace := flag.Bool("replace", false, "close other copies and move them to the Recycle Bin")
 	flag.Parse()
+	lock := filepath.Join(*data, "running.json")
+	if *stopOnly || *replace { // used by the installer
+		old := closeOthers(lock, *data == sys.DataDir())
+		if *replace {
+			recycleOld(old)
+		}
+		return
+	}
 
 	debug.SetGCPercent(60)
 	debug.SetMemoryLimit(120 << 20)
@@ -59,12 +70,13 @@ func main() {
 		sys.Alert("Beeruva", "Beeruva is the new name of Sardu, and the old app is still running.\n\nRight-click its icon near the clock, choose Quit, then open Beeruva again. Your settings and history will carry over.")
 		os.Exit(1)
 	}
-	lock := filepath.Join(*data, "running.json")
-	if other := running(lock); other != "" && other != version {
-		sys.Alert("Beeruva", "An older Beeruva is still running.\n\nRight-click its icon near the clock, choose Quit, then open this one again. Your folders and history carry over.")
-		os.Exit(1)
+	if other := running(lock); other != "" && update.Newer(version, other) {
+		if !sys.Ask("Beeruva", "An older Beeruva is running. Replace it with version "+version+"?\n\nYour folders and history are kept. The old app goes to the Recycle Bin.") {
+			return
+		}
+		recycleOld(closeOthers(lock, *data == sys.DataDir()))
 	}
-	if wakeOther(lock) {
+	if tellOther(lock, "/show") {
 		return
 	}
 	e, err := engine.Open(*data)
@@ -74,7 +86,8 @@ func main() {
 		os.Exit(1)
 	}
 	static, _ := fs.Sub(web, "web")
-	s := &server.Server{E: e, Web: static, Version: version}
+	up := update.New(version, *data, e.Get, e.Set)
+	s := &server.Server{E: e, Web: static, Version: version, Update: up}
 	var once sync.Once
 	done := make(chan struct{})
 	quit := func() { once.Do(func() { close(done) }) }
@@ -87,6 +100,7 @@ func main() {
 	b, _ := json.Marshal(instance{p, s.Secret, version})
 	os.WriteFile(lock, b, 0o600)
 	go e.Run()
+	go up.Run(func() bool { return !e.Status().Busy })
 
 	end := func() { os.Remove(lock); e.Close() }
 	if *headless {
@@ -208,8 +222,8 @@ func running(lock string) string {
 	return i.Version
 }
 
-// wakeOther asks an already running Beeruva to open its window.
-func wakeOther(lock string) bool {
+// tellOther asks a Beeruva that is already running to open its window or to stop.
+func tellOther(lock, what string) bool {
 	b, err := os.ReadFile(lock)
 	if err != nil {
 		return false
@@ -218,7 +232,7 @@ func wakeOther(lock string) bool {
 	if json.Unmarshal(b, &i) != nil || i.Port == 0 {
 		return false
 	}
-	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d/show", i.Port), nil)
+	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s", i.Port, what), nil)
 	r.Header.Set("X-Beeruva", i.Secret)
 	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	res, err := c.Do(r)
@@ -227,4 +241,58 @@ func wakeOther(lock string) bool {
 	}
 	res.Body.Close()
 	return res.StatusCode == 200
+}
+
+// closeOthers closes every running copy and returns where they were started from. A copy that uses another data
+// folder is a test, so with a data folder of its own a test never touches the real app.
+func closeOthers(lock string, real bool) (exes []string) {
+	var list []sys.Copy
+	if real {
+		list = sys.Others()
+	}
+	wait := time.Second
+	if tellOther(lock, "/stop") {
+		wait = 15 * time.Second
+	}
+	for _, c := range list {
+		c.Ends(wait)
+		exes = append(exes, c.Exe)
+	}
+	if real {
+		os.Remove(lock) // left behind by a copy that had to be stopped
+	}
+	return exes
+}
+
+// recycleOld moves copies of the app that were just closed to the Recycle Bin, except this one.
+func recycleOld(exes []string) {
+	me, _ := os.Executable()
+	for _, exe := range exes {
+		if _, err := os.Stat(exe); err != nil || sys.PathKey(exe) == sys.PathKey(me) {
+			continue
+		}
+		dir := filepath.Dir(exe)
+		if !onlyApp(dir) {
+			sys.Recycle(exe)
+			continue
+		}
+		if sys.Recycle(dir) == nil { // unpacking the download made a folder around it, which is now empty
+			if up := filepath.Dir(dir); strings.HasPrefix(strings.ToLower(filepath.Base(up)), "beeruva") {
+				os.Remove(up) // fails when anything is left in it
+			}
+		}
+	}
+}
+
+// onlyApp reports whether a folder holds nothing but what came in the download.
+func onlyApp(dir string) bool {
+	list, err := os.ReadDir(dir)
+	for _, f := range list {
+		switch strings.ToLower(f.Name()) {
+		case "beeruva.exe", "readme.md", "readme.txt", "third_party.txt", "setup-ai.ps1":
+		default:
+			return false
+		}
+	}
+	return err == nil
 }

@@ -20,6 +20,7 @@ import (
 
 	"beeruva/internal/engine"
 	"beeruva/internal/sys"
+	"beeruva/internal/update"
 )
 
 // Server serves the screen.
@@ -28,6 +29,7 @@ type Server struct {
 	Web     fs.FS
 	Version string
 	Quit    func()
+	Update  *update.Updater
 
 	port    int
 	cookie  string // session key kept by the browser window
@@ -48,13 +50,17 @@ func (s *Server) Start(port int) (int, error) {
 	s.cookie, s.Secret, s.tickets = key(), key(), map[string]time.Time{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /open", s.open)
-	mux.HandleFunc("POST /show", func(w http.ResponseWriter, r *http.Request) {
-		if !equal(r.Header.Get("X-Beeruva"), s.Secret) {
-			http.Error(w, "no", http.StatusForbidden)
-			return
+	another := func(fn func()) http.HandlerFunc { // calls from a second launch of the app
+		return func(w http.ResponseWriter, r *http.Request) {
+			if !equal(r.Header.Get("X-Beeruva"), s.Secret) {
+				http.Error(w, "no", http.StatusForbidden)
+				return
+			}
+			fn()
 		}
-		sys.OpenUI(s.Link())
-	})
+	}
+	mux.HandleFunc("POST /show", another(func() { sys.OpenUI(s.Link()) }))
+	mux.HandleFunc("POST /stop", another(s.quitSoon))
 	api := http.NewServeMux()
 	s.routes(api)
 	api.Handle("GET /", http.FileServerFS(s.Web))
@@ -91,6 +97,9 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Beeruva</title><link rel="icon" href="data:,">`)
 }
+
+// quitSoon lets the answer reach the caller first.
+func (s *Server) quitSoon() { go func() { time.Sleep(200 * time.Millisecond); s.Quit() }() }
 
 func (s *Server) cookieName() string { return "beeruva" + strconv.Itoa(s.port) }
 
@@ -210,10 +219,11 @@ func (s *Server) routes(m *http.ServeMux) {
 	post(m, "/api/ai/setup", func(input) (any, error) { e.Setup(); return nil, nil })
 	post(m, "/api/ai/cancel", func(input) (any, error) { e.CancelSetup(); return nil, nil })
 	post(m, "/api/autostart", func(in input) (any, error) { return nil, sys.SetAutostart(in.On) })
-	post(m, "/api/quit", func(input) (any, error) {
-		go func() { time.Sleep(200 * time.Millisecond); s.Quit() }()
-		return nil, nil
-	})
+	post(m, "/api/quit", func(input) (any, error) { s.quitSoon(); return nil, nil })
+	get("/api/update", func(*http.Request) any { return s.Update.Status() })
+	post(m, "/api/update/check", func(input) (any, error) { s.Update.Check(); return s.Update.Status(), nil })
+	post(m, "/api/update/install", func(input) (any, error) { s.Update.Install(false); return nil, nil })
+	post(m, "/api/update/set", func(in input) (any, error) { s.Update.Set(in.On, in.Auto); return nil, nil })
 	for path, fn := range map[string]func(string) error{"/api/file/open": sys.OpenFile, "/api/file/reveal": sys.Reveal} {
 		post(m, path, func(in input) (any, error) {
 			p, ok := e.Path(in.ID)

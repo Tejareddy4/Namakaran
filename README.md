@@ -13,9 +13,59 @@ Files stay in their folder. Names that are already clear are left alone.
 
 "Beeruva" (బీరువా) is Telugu for the steel almirah where families lock away their important papers.
 
+## Download and install
+
+**[Download Beeruva-Setup.exe](https://github.com/Tejareddy4/Beeruva/releases/latest/download/Beeruva-Setup.exe)** (64-bit Windows 10 or 11)
+
+1. Click the link. Your browser saves `Beeruva-Setup.exe` in your **Downloads** folder.
+2. Open **Downloads** in File Explorer (or press `Ctrl` + `J` in the browser) and double-click `Beeruva-Setup.exe`.
+3. Windows may show "Windows protected your PC", because the app has no paid signature yet. Choose **More info**, then **Run anyway**.
+4. Choose **Install**, or **Update** if you already have Beeruva. No administrator password is needed.
+5. Beeruva opens. Later you will find it in the **Start menu**.
+
+An older Beeruva does not have to be closed or removed first. The setup does that; see [Updating](#updating).
+
+To check that a download is the real one, run `Get-FileHash "$HOME\Downloads\Beeruva-Setup.exe"` in PowerShell and compare the code with [SHA256SUMS.txt](https://github.com/Tejareddy4/Beeruva/releases/latest/download/SHA256SUMS.txt).
+
+### Without installing
+
+1. Download [Beeruva-portable.zip](https://github.com/Tejareddy4/Beeruva/releases/latest/download/Beeruva-portable.zip). It is also saved in **Downloads**.
+2. Right-click the zip and choose **Extract All**. Do not open the app from inside the zip.
+3. Open the new folder, then `Beeruva`, and double-click `Beeruva.exe`.
+
+Every version is on the [releases page](https://github.com/Tejareddy4/Beeruva/releases).
+
+### Where everything is
+
+| What | Where |
+|---|---|
+| The download | `Downloads\Beeruva-Setup.exe`. You can delete it after installing |
+| The installed app | `%LOCALAPPDATA%\Programs\Beeruva` |
+| Settings, history and the local AI | `%LOCALAPPDATA%\Beeruva` |
+| Your files | Where they always were |
+
+Paste a `%LOCALAPPDATA%` path into the address bar of File Explorer to open it.
+
+## Updating
+
+When a new version is out, a yellow **Update** button appears in Beeruva. Press it, and Beeruva downloads the new version, closes, and opens again as the new one. **Settings**, then **Updates**, has a **Check now** button and two switches:
+
+- **Look for updates once a day** is on at first.
+- **Install updates by itself** is off at first. Turn it on and updates install while Beeruva has nothing to do.
+
+You can also open a newer `Beeruva-Setup.exe` yourself. Versions before 2.1 have no Update button, so they need this once.
+
+What happens to the old version:
+
+- It is closed and replaced. If it was running from another folder, such as an unpacked zip in Downloads, that copy goes to the Recycle Bin. When you keep files of your own in the same folder, only `Beeruva.exe` goes.
+- Copies that are not running, and the downloaded zip files, stay. Delete them yourself if you like.
+- Your folders, settings, history, Undo and the local AI are kept.
+
+To remove Beeruva, open Windows **Settings**, then **Apps**, find **Beeruva** and choose **Uninstall**. Your files are not touched. Its records stay too, unless you tick the box that removes them.
+
 ## Use it
 
-1. Run `Beeruva.exe`. It is not code-signed, so Windows may warn you: choose **More info**, then **Run anyway**.
+1. Open Beeruva from the Start menu.
 2. Choose a folder, such as Downloads. With **Rename without asking** on, Beeruva renames what it is sure about by itself. With it off, every name waits for your approval in **To check**.
 3. Press **Download** once to get the local AI (765 MB). Without it, Beeruva still names documents it knows, such as Aadhaar and PAN cards, invoices and marks memos. The AI is needed for photos, videos and other letters.
 4. Close the window whenever you like. Beeruva carries on near the clock and names new files as they arrive. To stop it, right-click its icon and choose **Quit**.
@@ -32,7 +82,7 @@ Most documents never need it: the words in photos and scans are read by the text
 
 ## What it never does
 
-- It never sends files or names anywhere. The only thing it fetches from the internet is the AI, when you press Download, and it checks those files against fixed checksums.
+- It never sends files or names anywhere. It uses the internet for two things only: the AI, when you press Download, and new versions of Beeruva, which it looks for on GitHub once a day. You can switch that off in Settings. Every download is checked against its checksum.
 - It never overwrites. If a name is taken, it adds a number.
 - It never deletes. The one exception is yours: **Recycle** in Copies moves exact copies to the Recycle Bin, after comparing each one with its original again.
 - It never changes a file's content, type or folder.
@@ -49,7 +99,7 @@ Most documents never need it: the words in photos and scans are read by the text
 
 ## Coming from version 1
 
-Version 1 moved files into a library. Version 2 does not. Quit the old app and open this one: your folders and history carry over, and **Renamed** can still undo old moves. Folders from version 1 start with **Rename without asking** off.
+Version 1 moved files into a library. Version 2 does not. Install this version over the old one: your folders and history carry over, and **Renamed** can still undo old moves. Folders from version 1 start with **Rename without asking** off.
 
 ## How it is built
 
@@ -60,13 +110,18 @@ Version 1 moved files into a library. Version 2 does not. Quit the old app and o
 | `internal/classify` | Which names are bad, document types, dates, new names. Add your own types in `types.go` |
 | `internal/extract` | Reads files in separate helper processes, so a broken file cannot crash the app. `look.ps1` uses Windows' own text recognition |
 | `internal/ai` | Downloads and runs the local model |
+| `internal/update` | Finds, checks and starts new versions |
+| `internal/fetch` | Downloads a file and checks its checksum |
 | `internal/server` | Local backend for the screen, on `127.0.0.1` only |
 | `internal/sys` | Windows-specific code |
 | `web` | The screen: plain HTML, CSS and JavaScript |
+| `installer` | The setup program, and `smoke.py`, which installs, updates and removes it on GitHub's Windows computers |
 
 Go 1.27 and SQLite, no CGO and no Node.
 
     go test ./...
     go build -trimpath -ldflags "-s -w -H=windowsgui" -o Beeruva.exe .
+
+`./build.sh` makes the setup program and the zip in `dist` (it needs NSIS and zip, so Linux or WSL). To publish a version, change `version` in `main.go`, commit, and push a tag with the same number, such as `v2.1.0`. GitHub then builds it, tries it on Windows and puts it on the releases page.
 
 `THIRD_PARTY.txt` holds the licences of the libraries inside the app. Keep it with the `.exe` if you share it.

@@ -96,6 +96,37 @@ async function go(v) {
   main.scrollTop = 0;
 }
 
+/* ---------- updates of the app ---------- */
+let news = {}, newsTimer;
+const askNews = async () => {
+  clearTimeout(newsTimer);
+  if (offline) return;
+  try { news = await get('update'); } catch { news = {}; }
+  const b = $('#news');
+  b.hidden = !news.version;
+  if (news.version) put(b, icon('scan'), h('span', {}, news.busy ? `Updating, ${Math.round(100 * news.got / news.size)}%` : `Update to ${news.version}`));
+  b.disabled = !!news.busy;
+  const card = $('#updates');
+  if (card) drawUpdates(card);
+  if (news.busy) lastSeen = 'updating'; else if (lastSeen === 'updating' && news.error) { lastSeen = ''; toast(news.error); }
+  newsTimer = setTimeout(askNews, news.busy ? 700 : 60000);
+};
+let lastSeen = '';
+const install = () => ask(`Update to Beeruva ${news.version}?`, 'Beeruva downloads it, closes, and opens again as the new version. The old version is removed. Your folders and history are kept.', `Update, ${size(news.size)}`, guard(async () => { await post('update/install'); await askNews(); }));
+$('#news').addEventListener('click', install);
+function drawUpdates(card) {
+  const s = news, line = s.busy ? `Downloading, ${size(s.got)} of ${size(s.size)}` : s.error || (s.version ? `Version ${s.version} is ready to download` : s.checked ? 'You have the newest version' : 'Not checked yet');
+  const sig = JSON.stringify([line, s.look, s.auto, s.version, s.busy]);
+  if (card.dataset.sig === sig) return;
+  card.dataset.sig = sig;
+  const choose = v => post('update/set', { on: s.look, auto: s.auto, ...v }).then(askNews);
+  put(card,
+    h('header', {}, icon('scan'), h('div', {}, h('h3', {}, 'Updates'), h('p', { role: 'status' }, line)),
+      s.version ? btn(`Update to ${s.version}`, null, install, { class: 'btn main', disabled: s.busy }) : btn('Check now', null, guard(async e => { e.target.disabled = true; try { await post('update/check'); } finally { e.target.disabled = false; } await askNews(); }))),
+    toggle('Look for updates once a day', 'Asks the download page on GitHub for the newest version number. Nothing about you or your files is sent.', s.look, on => choose({ on })),
+    toggle('Install updates by itself', 'When Beeruva is not busy. Needs the switch above.', s.auto, on => choose({ auto: on })));
+}
+
 /* ---------- what is happening now ---------- */
 let nowKey = '';
 function now() {
@@ -338,6 +369,7 @@ async function settings() {
       h('header', {}, icon('ai'), h('div', {}, h('h3', {}, 'Local AI'), h('p', {}, ai.ready ? 'Ready. It works without internet.' : ai.loading ? `Downloading, ${size(ai.got)} of ${size(ai.size)}` : 'Not downloaded yet')),
         !ai.ready && !ai.loading && btn(`Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })),
       h('p', { class: 'note' }, 'Qwen3.5 0.8B, a small open model. It uses about 1.2 GB of memory while it names files and closes when it is done. It waits when the laptop is on battery or short of memory.')),
+    h('section', { class: 'card', id: 'updates' }),
     h('section', { class: 'card' },
       s.canAutostart && toggle('Start with Windows', 'Beeruva waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
       h('p', { class: 'note' }, 'Closing this window does not stop Beeruva. Quit does.'),
@@ -347,6 +379,7 @@ async function settings() {
         put(document.body, h('div', { class: 'bye' }, h('img', { src: '/icon.png', alt: '', width: 64, height: 64 }), h('h2', {}, 'Beeruva is closed'), h('p', {}, 'You can close this window.')));
       }))))),
     h('p', { class: 'fine' }, `Version ${s.version}. Your names and history are kept in ${s.data}`));
+  await askNews();
 }
 
 /* ---------- first start ---------- */
@@ -421,6 +454,10 @@ async function poll() {
     }
     timer = setTimeout(poll, status.busy || status.ai?.loading ? 1000 : 3000);
   } catch (e) {
+    if (lastSeen === 'updating') {
+      offline = true;
+      return put(document.body, h('div', { class: 'bye' }, h('h2', {}, 'Beeruva is updating'), h('p', {}, 'The new version opens in its own window in a moment. You can close this one.')));
+    }
     put($('#now'), h('span', { class: 'pic' }, icon('warn')), h('div', { class: 'say' }, h('h2', { role: 'status' }, 'Beeruva is not running'), h('p', {}, 'Open it again from its icon.')));
     $('#now').hidden = false; $('#now').dataset.kind = 'ask'; nowKey = '';
     timer = setTimeout(poll, 5000);
@@ -428,3 +465,4 @@ async function poll() {
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
 poll();
+askNews();

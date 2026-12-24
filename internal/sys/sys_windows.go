@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -203,6 +204,58 @@ func Alert(title, text string) {
 	t, _ := windows.UTF16PtrFromString(title)
 	m, _ := windows.UTF16PtrFromString(text)
 	windows.MessageBox(0, m, t, windows.MB_OK|windows.MB_ICONINFORMATION)
+}
+
+// Ask shows a question with Yes and No.
+func Ask(title, text string) bool {
+	t, _ := windows.UTF16PtrFromString(title)
+	m, _ := windows.UTF16PtrFromString(text)
+	r, _ := windows.MessageBox(0, m, t, windows.MB_YESNO|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
+	return r == 6 // Yes
+}
+
+// Others lists the other running copies of this app, whatever their version. The caller must Close each one.
+func Others() (out []Copy) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snap)
+	var p windows.ProcessEntry32
+	p.Size = uint32(unsafe.Sizeof(p))
+	for err = windows.Process32First(snap, &p); err == nil; err = windows.Process32Next(snap, &p) {
+		if !strings.EqualFold(windows.UTF16ToString(p.ExeFile[:]), "Beeruva.exe") || p.ProcessID == windows.GetCurrentProcessId() {
+			continue
+		}
+		h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, p.ProcessID)
+		if err != nil { // it belongs to someone else on this computer
+			continue
+		}
+		buf := make([]uint16, 4096)
+		n := uint32(len(buf))
+		if windows.QueryFullProcessImageName(h, 0, &buf[0], &n) != nil {
+			windows.CloseHandle(h)
+			continue
+		}
+		out = append(out, Copy{windows.UTF16ToString(buf[:n]), uintptr(h)})
+	}
+	return out
+}
+
+// Copy is a running copy of this app.
+type Copy struct {
+	Exe    string
+	handle uintptr
+}
+
+// Ends waits until the copy has closed. After that time it is stopped, because version 1 cannot be asked to close.
+func (c Copy) Ends(wait time.Duration) {
+	h := windows.Handle(c.handle)
+	if r, _ := windows.WaitForSingleObject(h, uint32(wait.Milliseconds())); r != windows.WAIT_OBJECT_0 {
+		windows.TerminateProcess(h, 1)
+		windows.WaitForSingleObject(h, 5000)
+	}
+	windows.CloseHandle(h)
 }
 
 func Drives() []string {

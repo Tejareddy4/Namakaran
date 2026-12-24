@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -29,8 +30,15 @@ func Autostart() bool                 { return false }
 func SetAutostart(bool) error         { return nil }
 func MoveAutostart(string)            {}
 func Alert(string, string)            {}
+func Ask(string, string) bool         { return false }
+func Others() []Copy                  { return nil }
 func Drives() []string                { return []string{"/"} }
 func CanAutostart() bool              { return false }
+
+// Copy is a running copy of this app. Only Windows needs it, for updates.
+type Copy struct{ Exe string }
+
+func (Copy) Ends(time.Duration) {}
 
 func FreeRAMMB() int {
 	f, err := os.Open("/proc/meminfo")

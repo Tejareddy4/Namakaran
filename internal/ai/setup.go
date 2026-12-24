@@ -3,16 +3,12 @@ package ai
 import (
 	"archive/zip"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"errors"
-	"fmt"
 	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
+
+	"beeruva/internal/fetch"
 )
 
 // The model is Qwen3.5 0.8B with its picture reader, both Apache 2.0. It was the best of three small open
@@ -67,7 +63,7 @@ func (e *Engine) Setup(ctx context.Context, progress func(got int64)) error {
 			done = serverExe(e.engineDir())
 		}
 		if _, err := os.Stat(done); err != nil {
-			if err := download(ctx, p, dst, func(n int64) { progress(before + n) }); err != nil {
+			if err := fetch.File(ctx, p.url, p.sha, dst, func(n int64) { progress(before + n) }); err != nil {
 				return err
 			}
 			if unpacked {
@@ -81,79 +77,6 @@ func (e *Engine) Setup(ctx context.Context, progress func(got int64)) error {
 		progress(before)
 	}
 	return nil
-}
-
-func download(ctx context.Context, p part, dst string, progress func(int64)) error {
-	tmp := dst + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	have, _ := f.Seek(0, io.SeekEnd)
-	r, err := http.NewRequestWithContext(ctx, "GET", p.url, nil)
-	if err != nil {
-		return err
-	}
-	if have > 0 {
-		r.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
-	}
-	res, err := http.DefaultClient.Do(r)
-	if err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return errors.New("the download could not start. Check the internet connection and try again")
-	}
-	defer res.Body.Close()
-	switch res.StatusCode {
-	case http.StatusPartialContent:
-	case http.StatusRequestedRangeNotSatisfiable: // it was already complete
-		res.Body = http.NoBody
-	case http.StatusOK:
-		if err := f.Truncate(0); err != nil {
-			return err
-		}
-		have, _ = f.Seek(0, io.SeekStart)
-	default:
-		return fmt.Errorf("the download site answered %s", res.Status)
-	}
-	buf := make([]byte, 256<<10)
-	last := time.Now()
-	for {
-		n, err := res.Body.Read(buf)
-		if n > 0 {
-			if _, err := f.Write(buf[:n]); err != nil {
-				return errors.New("the download could not be saved. The drive may be full")
-			}
-			if have += int64(n); time.Since(last) > 200*time.Millisecond {
-				last = time.Now()
-				progress(have)
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			if ctx.Err() != nil {
-				return ctx.Err()
-			}
-			return errors.New("the connection was lost. Try again and it carries on from here")
-		}
-	}
-	h := sha256.New()
-	if _, err := f.Seek(0, io.SeekStart); err != nil {
-		return err
-	}
-	if _, err := io.Copy(h, f); err != nil {
-		return err
-	}
-	f.Close()
-	if hex.EncodeToString(h.Sum(nil)) != p.sha {
-		os.Remove(tmp)
-		return errors.New("a file did not download correctly, so it was thrown away. Try again")
-	}
-	return os.Rename(tmp, dst)
 }
 
 // unpack keeps only what the server needs. It builds the folder under another name first, so a half-finished one is never used.
