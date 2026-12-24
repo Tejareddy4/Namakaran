@@ -1,5 +1,5 @@
 'use strict';
-// Beeruva's own line icons, drawn on a 24 by 24 grid.
+// Namakaran's own line icons, drawn on a 24 by 24 grid.
 const ICONS = {
   ready: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM8 12.3l2.8 2.7L16 9.5',
   check: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.6 9.7a2.5 2.5 0 1 1 3.6 2.2c-.8.4-1.2.9-1.2 1.7M12 16.7v.01',

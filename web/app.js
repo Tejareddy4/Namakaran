@@ -30,13 +30,13 @@ async function post(u, body) {
   return read(await fetch('/api/' + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
 }
 async function read(r) {
-  if (r.status === 403) throw new Error('This window has expired. Open Beeruva again from its icon.');
+  if (r.status === 403) throw new Error('This window has expired. Open Namakaran again from its icon.');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'Something went wrong. Try again.');
   return j;
 }
 const guard = fn => async (...a) => {
-  try { return await fn(...a); } catch (e) { toast(e instanceof TypeError ? 'Beeruva is not running. Open it again from its icon.' : e.message); }
+  try { return await fn(...a); } catch (e) { toast(e instanceof TypeError ? 'Namakaran is not running. Open it again from its icon.' : e.message); }
 };
 
 let toastTimer;
@@ -112,7 +112,7 @@ const askNews = async () => {
   newsTimer = setTimeout(askNews, news.busy ? 700 : 60000);
 };
 let lastSeen = '';
-const install = () => ask(`Update to Beeruva ${news.version}?`, 'Beeruva downloads it, closes, and opens again as the new version. The old version is removed. Your folders and history are kept.', `Update, ${size(news.size)}`, guard(async () => { await post('update/install'); await askNews(); }));
+const install = () => ask(`Update to Namakaran ${news.version}?`, 'Namakaran downloads it, closes, and opens again as the new version. The old version is removed. Your folders and history are kept.', `Update, ${size(news.size)}`, guard(async () => { await post('update/install'); await askNews(); }));
 $('#news').addEventListener('click', install);
 function drawUpdates(card) {
   const s = news, line = s.busy ? `Downloading, ${size(s.got)} of ${size(s.size)}` : s.error || (s.version ? `Version ${s.version} is ready to download` : s.checked ? 'You have the newest version' : 'Not checked yet');
@@ -124,7 +124,7 @@ function drawUpdates(card) {
     h('header', {}, icon('scan'), h('div', {}, h('h3', {}, 'Updates'), h('p', { role: 'status' }, line)),
       s.version ? btn(`Update to ${s.version}`, null, install, { class: 'btn main', disabled: s.busy }) : btn('Check now', null, guard(async e => { e.target.disabled = true; try { await post('update/check'); } finally { e.target.disabled = false; } await askNews(); }))),
     toggle('Look for updates once a day', 'Asks the download page on GitHub for the newest version number. Nothing about you or your files is sent.', s.look, on => choose({ on })),
-    toggle('Install updates by itself', 'When Beeruva is not busy. Needs the switch above.', s.auto, on => choose({ auto: on })));
+    toggle('Install updates by itself', 'When Namakaran is not busy. Needs the switch above.', s.auto, on => choose({ auto: on })));
 }
 
 /* ---------- what is happening now ---------- */
@@ -154,14 +154,14 @@ function now() {
     text = ai.error || 'It looks at photos, videos and letters, and gives them a name. It runs on this laptop, so your files never leave it. One free download, then no internet needed.';
     actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })];
   } else if (s.hold === 'battery') {
-    kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Beeruva waits.`; actions = [force];
+    kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Namakaran waits.`; actions = [force];
   } else if (s.hold === 'memory') {
-    kind = 'hold'; title = 'Waiting for free memory'; text = `${files(s.left)} still to name. Close a few programs or browser tabs. Beeruva looks again every minute.`; actions = [force];
+    kind = 'hold'; title = 'Waiting for free memory'; text = `${files(s.left)} still to name. Close a few programs or browser tabs. Namakaran looks again every minute.`; actions = [force];
   } else if (s.hold === 'error') {
     kind = 'ask'; title = 'The local AI stopped'; text = ai.error || 'It could not start.'; actions = [() => btn('Try again', 'scan', look, { class: 'btn main' })];
   } else {
     title = s.check ? `${files(s.check)} to check` : s.files ? 'Every name is clear' : 'No photos, videos or documents here yet';
-    text = s.check ? 'Beeruva has done the rest.' : 'New files are named soon after they arrive.';
+    text = s.check ? 'Namakaran has done the rest.' : 'New files are named soon after they arrive.';
     actions = [() => btn('Look again', 'scan', look)];
   }
 
@@ -269,7 +269,7 @@ function drawPast() {
     const [head, rows] = body.querySelector(`[data-key="${g.id}"]`).children;
     if (head.dataset.n !== String(g.count)) {
       head.dataset.n = g.count;
-      put(head, h('h3', {}, when(g.at)), g.count > 1 && btn(`Undo all ${num(g.count)}`, 'undo', () => ask('Give the old names back?', `${files(g.count)} renamed ${when(g.at)} get their old names again. Beeruva then leaves them alone.`, 'Undo all', () => undoMoves({ batch: g.id })), { class: 'btn quiet' }));
+      put(head, h('h3', {}, when(g.at)), g.count > 1 && btn(`Undo all ${num(g.count)}`, 'undo', () => ask('Give the old names back?', `${files(g.count)} renamed ${when(g.at)} get their old names again. Namakaran then leaves them alone.`, 'Undo all', () => undoMoves({ batch: g.id })), { class: 'btn quiet' }));
     }
     keyed(rows, g.rows.map(({ count, ...p }) => p), p => p.id, p => h('article', { class: 'row' + (p.state === 'undone' ? ' off' : '') },
       face(p.file, p.kind, p.thumb, p.new),
@@ -292,7 +292,7 @@ async function check() {
   }));
   const body = frame('To check', list.length ? 'Change a name if you like, then rename.' : '', plan.length > 1 && [btn(`Rename all ${num(plan.length)}`, 'ready', all, { class: 'btn main' })]);
   const parts = [['plan', 'Suggested names', plan], ['stuck', 'Needs a name from you', stuck]].filter(p => p[2].length);
-  if (!parts.length) return keyed(body, [0], () => 'none', () => empty('ready', 'Nothing to check', 'When Beeruva is not sure of a name, the file waits here for you.'));
+  if (!parts.length) return keyed(body, [0], () => 'none', () => empty('ready', 'Nothing to check', 'When Namakaran is not sure of a name, the file waits here for you.'));
   keyed(body, parts.map(p => ({ id: p[0], name: p[1] })), p => p.id, p => h('section', { class: 'group' }, h('header', {}, h('h3', {}, p.name)), h('div', { class: 'rows' })));
   for (const [id, , items] of parts) keyed(body.querySelector(`[data-key="${id}"] .rows`), items, i => i.id, checkRow);
 }
@@ -326,7 +326,7 @@ async function copies() {
   const groups = new Map();
   for (const i of list) { if (!groups.has(i.twin)) groups.set(i.twin, []); groups.get(i.twin).push(i); }
   const bytes = l => l.reduce((n, i) => n + i.size, 0);
-  const bin = l => ask(`Move ${l.length === 1 ? 'this copy' : files(l.length)} to the Recycle Bin?`, 'The original of each one stays where it is. Beeruva compares every copy with its original once more first. You can get them back from the Recycle Bin.', 'Move to Recycle Bin', guard(async () => {
+  const bin = l => ask(`Move ${l.length === 1 ? 'this copy' : files(l.length)} to the Recycle Bin?`, 'The original of each one stays where it is. Namakaran compares every copy with its original once more first. You can get them back from the Recycle Bin.', 'Move to Recycle Bin', guard(async () => {
     toast('Comparing and moving…');
     result(await post('recycle', { ids: l.map(i => i.id) }), 'Moved to the Recycle Bin:');
     await refresh();
@@ -344,18 +344,18 @@ async function copies() {
 
 /* ---------- folders and settings ---------- */
 const toggle = (name, text, on, fn) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, name), h('small', {}, text)), h('input', { type: 'checkbox', role: 'switch', checked: on, onchange: guard(async e => { try { await fn(e.target.checked); } catch (err) { e.target.checked = !e.target.checked; throw err; } }) }));
-const AUTO = ['Rename without asking', 'When Beeruva is sure. The rest waits in To check. You can undo every rename.'];
+const AUTO = ['Rename without asking', 'When Namakaran is sure. The rest waits in To check. You can undo every rename.'];
 const DEEP = ['Folders inside it too', 'Program and project folders are always left alone.'];
 
 async function folders() {
   const s = await get('settings');
   if (view !== 'folders') return;
-  const body = frame('Folders', 'Beeruva names the files in these folders. They stay where they are.', [btn('Add a folder', 'plus', () => choose(), { class: 'btn main' })]);
+  const body = frame('Folders', 'Namakaran names the files in these folders. They stay where they are.', [btn('Add a folder', 'plus', () => choose(), { class: 'btn main' })]);
   keyed(body, s.folders, f => f.id, f => {
     const set = async v => { Object.assign(f, v); await post('folders/set', f); await poll(); };
     return h('section', { class: 'card' },
       h('header', {}, icon('folder'), h('div', {}, h('h3', {}, base(f.path)), h('p', {}, `${f.path}, ${files(f.files)}`)),
-        btn('Remove', null, () => ask(`Stop naming files in ${base(f.path)}?`, 'No file is touched. Names that Beeruva gave stay, and you can still undo them.', 'Remove', guard(async () => { await post('folders/remove', { id: f.id }); await refresh(); })), { class: 'btn quiet' })),
+        btn('Remove', null, () => ask(`Stop naming files in ${base(f.path)}?`, 'No file is touched. Names that Namakaran gave stay, and you can still undo them.', 'Remove', guard(async () => { await post('folders/remove', { id: f.id }); await refresh(); })), { class: 'btn quiet' })),
       toggle(...AUTO, f.auto, on => set({ auto: on })),
       toggle(...DEEP, f.deep, on => set({ deep: on })));
   });
@@ -371,12 +371,12 @@ async function settings() {
       h('p', { class: 'note' }, 'Qwen3.5 0.8B, a small open model. It uses about 1.2 GB of memory while it names files and closes when it is done. It waits when the laptop is on battery or short of memory.')),
     h('section', { class: 'card', id: 'updates' }),
     h('section', { class: 'card' },
-      s.canAutostart && toggle('Start with Windows', 'Beeruva waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
-      h('p', { class: 'note' }, 'Closing this window does not stop Beeruva. Quit does.'),
-      h('div', { class: 'end' }, btn('Quit Beeruva', 'power', () => ask('Quit Beeruva?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
+      s.canAutostart && toggle('Start with Windows', 'Namakaran waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
+      h('p', { class: 'note' }, 'Closing this window does not stop Namakaran. Quit does.'),
+      h('div', { class: 'end' }, btn('Quit Namakaran', 'power', () => ask('Quit Namakaran?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
         offline = true;
         await post('quit');
-        put(document.body, h('div', { class: 'bye' }, h('img', { src: '/icon.png', alt: '', width: 64, height: 64 }), h('h2', {}, 'Beeruva is closed'), h('p', {}, 'You can close this window.')));
+        put(document.body, h('div', { class: 'bye' }, h('img', { src: '/icon.png', alt: '', width: 64, height: 64 }), h('h2', {}, 'Namakaran is closed'), h('p', {}, 'You can close this window.')));
       }))))),
     h('p', { class: 'fine' }, `Version ${s.version}. Your names and history are kept in ${s.data}`));
   await askNews();
@@ -388,7 +388,7 @@ function welcome() {
   const pairs = [['IMG_20260412_1193.jpg', 'Cow standing in a field 2026-04-12.jpg'], ['other 1 copy copy.jpg', 'Ravi Kumar Aadhaar Card.jpg'], ['scan0007.pdf', 'Kaveri Electronics Invoice 2026-12-04.pdf']];
   put(main, h('div', { class: 'hello' },
     h('h2', {}, 'Every file gets its proper name'),
-    h('p', {}, 'Choose a folder. Beeruva looks inside each photo, video, PDF and document, and gives badly named ones a clear name. Files stay in their folder, and nothing leaves this laptop.'),
+    h('p', {}, 'Choose a folder. Namakaran looks inside each photo, video, PDF and document, and gives badly named ones a clear name. Files stay in their folder, and nothing leaves this laptop.'),
     btn('Choose a folder', 'folder', () => choose(), { class: 'btn main big' }),
     h('ul', { class: 'demo', 'aria-label': 'Examples' }, pairs.map(([a, b]) => h('li', {}, h('s', {}, a), icon('chevron'), h('b', {}, b))))));
 }
@@ -456,9 +456,9 @@ async function poll() {
   } catch (e) {
     if (lastSeen === 'updating') {
       offline = true;
-      return put(document.body, h('div', { class: 'bye' }, h('h2', {}, 'Beeruva is updating'), h('p', {}, 'The new version opens in its own window in a moment. You can close this one.')));
+      return put(document.body, h('div', { class: 'bye' }, h('h2', {}, 'Namakaran is updating'), h('p', {}, 'The new version opens in its own window in a moment. You can close this one.')));
     }
-    put($('#now'), h('span', { class: 'pic' }, icon('warn')), h('div', { class: 'say' }, h('h2', { role: 'status' }, 'Beeruva is not running'), h('p', {}, 'Open it again from its icon.')));
+    put($('#now'), h('span', { class: 'pic' }, icon('warn')), h('div', { class: 'say' }, h('h2', { role: 'status' }, 'Namakaran is not running'), h('p', {}, 'Open it again from its icon.')));
     $('#now').hidden = false; $('#now').dataset.kind = 'ask'; nowKey = '';
     timer = setTimeout(poll, 5000);
   }

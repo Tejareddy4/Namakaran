@@ -30,9 +30,13 @@ jobs:
           mkdir dist/test
           go build -trimpath -ldflags "-X main.version=2.0.9 -X beeruva/internal/update.feed=http://127.0.0.1:8099/latest.json -X beeruva/internal/update.files=http://127.0.0.1:8099/" -o dist/test/older.exe .
           git worktree add ../v1 73e4302
-          cd ../v1 && go build -trimpath -o "$GITHUB_WORKSPACE/dist/test/v1.exe" .
+          (cd ../v1 && go build -trimpath -o "$GITHUB_WORKSPACE/dist/test/v1.exe" .)
+          git worktree add ../v21 v2.1.0 # the last version with the earlier name
+          cd ../v21 && mkdir files && cp README.md files/README.txt && cp THIRD_PARTY.txt files/
+          go build -trimpath -ldflags "-X beeruva/internal/update.feed=http://127.0.0.1:8099/latest.json -X beeruva/internal/update.files=http://127.0.0.1:8099/" -o files/Beeruva.exe .
+          makensis -V2 -DVERSION=2.1.0 -DFILES="$PWD/files" -DOUT="$GITHUB_WORKSPACE/dist/test/Beeruva-Setup.exe" installer/beeruva.nsi
       - uses: actions/upload-artifact@v4
-        with: { name: beeruva, path: dist, retention-days: 3 }
+        with: { name: namakaran, path: dist, retention-days: 3 }
   test:
     runs-on: windows-latest
     timeout-minutes: 12
@@ -49,7 +53,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: beeruva, path: dist }
+        with: { name: namakaran, path: dist }
       - run: python installer/smoke.py dist ${{ needs.build.outputs.version }}
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -61,11 +65,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: beeruva, path: dist }
+        with: { name: namakaran, path: dist }
       - env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           [ "$TAG" = "v$VERSION" ] || { echo "The tag is $TAG, but main.go says $VERSION"; exit 1; }
-          cd dist && gh release create "$TAG" Beeruva-Setup.exe Beeruva-portable.zip SHA256SUMS.txt --title "Beeruva $VERSION" --generate-notes
+          cd dist && cp Namakaran-Setup.exe Beeruva-Setup.exe # version 2.1.0 looks for its update under this name
+          gh release create "$TAG" Namakaran-Setup.exe Beeruva-Setup.exe Namakaran-portable.zip SHA256SUMS.txt --title "Namakaran $VERSION" --generate-notes

@@ -35,17 +35,17 @@ func TestCheck(t *testing.T) {
 	u := New("2.1.0", t.TempDir(), func(k string) string { return kept[k] }, func(k, v string) error { kept[k] = v; return nil })
 	sum := "sha256:" + strings.Repeat("a", 64)
 	answer := func(tag, url, digest string) string {
-		return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"Beeruva-Setup.exe","browser_download_url":%q,"digest":%q,"size":5}]}`, tag, url, digest)
+		return fmt.Sprintf(`{"tag_name":%q,"assets":[{"name":"Namakaran-Setup.exe","browser_download_url":%q,"digest":%q,"size":5}]}`, tag, url, digest)
 	}
 	for _, c := range []struct {
 		page, version string
 		bad           bool
 	}{
 		{"", "", true},
-		{answer("v2.2.0", files+"v2.2.0/Beeruva-Setup.exe", sum), "2.2.0", false},
-		{answer("v2.1.0", files+"v2.1.0/Beeruva-Setup.exe", sum), "", false},
-		{answer("v2.2.0", "https://example.com/Beeruva-Setup.exe", sum), "", true},
-		{answer("v2.2.0", files+"v2.2.0/Beeruva-Setup.exe", ""), "", true},
+		{answer("v2.2.0", files+"v2.2.0/Namakaran-Setup.exe", sum), "2.2.0", false},
+		{answer("v2.1.0", files+"v2.1.0/Namakaran-Setup.exe", sum), "", false},
+		{answer("v2.2.0", "https://example.com/Namakaran-Setup.exe", sum), "", true},
+		{answer("v2.2.0", files+"v2.2.0/Namakaran-Setup.exe", ""), "", true},
 	} {
 		page = c.page
 		u.Check()

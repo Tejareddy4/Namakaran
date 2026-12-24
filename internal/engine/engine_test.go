@@ -82,7 +82,7 @@ func setup(t *testing.T, auto bool, files map[string]string) (*Engine, string) {
 	}
 	e.title = func(context.Context, string, string) (string, error) { return "Borewell repair request", nil }
 	e.recycle = os.Remove
-	// Straight into the index: Go's temporary folder is one that Beeruva refuses to touch.
+	// Straight into the index: Go's temporary folder is one that Namakaran refuses to touch.
 	e.DB.Exec(`INSERT INTO folders(path,key,deep,auto) VALUES(?,?,1,?)`, in, sys.PathKey(in), auto)
 	e.round(true)
 	return e, in

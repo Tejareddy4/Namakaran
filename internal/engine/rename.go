@@ -31,7 +31,7 @@ type Want struct {
 	Name string `json:"name"`
 }
 
-var errChanged = errors.New("the file changed after Beeruva looked at it")
+var errChanged = errors.New("the file changed after Namakaran looked at it")
 
 // Rename renames files where they are. The file's type (its ending) always stays the same.
 func (e *Engine) Rename(list []Want) Outcome {

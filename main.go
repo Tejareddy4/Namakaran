@@ -1,4 +1,4 @@
-// Beeruva gives badly named photos, videos and documents clear names, using what is inside them.
+// Namakaran gives badly named photos, videos and documents clear names, using what is inside them.
 // Everything runs on this computer.
 package main
 
@@ -34,7 +34,7 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-var version = "2.1.0" // a variable, so the update test can build an older one
+var version = "2.2.0" // a variable, so the update test can build an older one
 
 type instance struct {
 	Port    int
@@ -47,11 +47,11 @@ func main() {
 		extract.RunWorker()
 		return
 	}
-	data := flag.String("data", sys.DataDir(), "folder for Beeruva's own files")
+	data := flag.String("data", sys.DataDir(), "folder for Namakaran's own files")
 	background := flag.Bool("background", false, "start without opening the window")
 	headless := flag.Bool("headless", false, "no tray icon; print the address instead")
 	port := flag.Int("port", 0, "fixed port, 0 for any free one")
-	stopOnly := flag.Bool("quit", false, "close this copy of Beeruva, if it is running")
+	stopOnly := flag.Bool("quit", false, "close this copy of Namakaran, if it is running")
 	replace := flag.Bool("replace", false, "close other copies and move them to the Recycle Bin")
 	flag.Parse()
 	lock := filepath.Join(*data, "running.json")
@@ -66,22 +66,29 @@ func main() {
 	debug.SetGCPercent(60)
 	debug.SetMemoryLimit(120 << 20)
 
-	if !adoptOld(*data) {
-		sys.Alert("Beeruva", "Beeruva is the new name of Sardu, and the old app is still running.\n\nRight-click its icon near the clock, choose Quit, then open Beeruva again. Your settings and history will carry over.")
-		os.Exit(1)
+	real := *data == sys.DataDir()
+	older := running(lock, "Namakaran")
+	if older != "" && !update.Newer(version, older) {
+		older = ""
 	}
-	if other := running(lock); other != "" && update.Newer(version, other) {
-		if !sys.Ask("Beeruva", "An older Beeruva is running. Replace it with version "+version+"?\n\nYour folders and history are kept. The old app goes to the Recycle Bin.") {
+	if older != "" || real && running(beeruva(), "Beeruva") != "" {
+		if !sys.Ask("Namakaran", "An older version is running. Replace it with Namakaran "+version+"?\n\nYour folders and history are kept. The old app goes to the Recycle Bin.") {
 			return
 		}
-		recycleOld(closeOthers(lock, *data == sys.DataDir(), false))
+		recycleOld(closeOthers(lock, real, false))
+	}
+	if real {
+		if name := adoptOld(*data); name != "" {
+			sys.Alert("Namakaran", "Namakaran is the new name of "+name+", and the old app is still running.\n\nRight-click its icon near the clock, choose Quit, then open Namakaran again. Your settings and history will carry over.")
+			os.Exit(1)
+		}
 	}
 	if tellOther(lock, "/show") {
 		return
 	}
 	e, err := engine.Open(*data)
 	if err != nil {
-		sys.Alert("Beeruva", "Beeruva could not open its index in "+*data+".\n\n"+err.Error())
+		sys.Alert("Namakaran", "Namakaran could not open its index in "+*data+".\n\n"+err.Error())
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
@@ -94,7 +101,7 @@ func main() {
 	s.Quit = quit
 	p, err := s.Start(*port)
 	if err != nil {
-		sys.Alert("Beeruva", "Beeruva could not start.\n\n"+err.Error())
+		sys.Alert("Namakaran", "Namakaran could not start.\n\n"+err.Error())
 		os.Exit(1)
 	}
 	b, _ := json.Marshal(instance{p, s.Secret, version})
@@ -120,28 +127,39 @@ func main() {
 	systray.Run(func() { tray(e, s, quit, done) }, end)
 }
 
-// adoptOld takes over the index and history from the app's first name, Sardu.
-// It returns false when the old app still has them open.
-func adoptOld(data string) bool {
-	old := filepath.Join(filepath.Dir(data), "Sardu")
-	if runtime.GOOS != "windows" {
-		old = filepath.Join(filepath.Dir(data), "sardu")
+// beeruva is the lock file of the app under its earlier name.
+func beeruva() string {
+	return filepath.Join(filepath.Dir(sys.DataDir()), "Beeruva", "running.json")
+}
+
+// adoptOld takes over the index, history and AI from the app's earlier names, Beeruva and before that Sardu.
+// When one of them still has them open, it returns that name.
+func adoptOld(data string) string {
+	for _, name := range []string{"Beeruva", "Sardu"} {
+		old := filepath.Join(filepath.Dir(data), name)
+		if runtime.GOOS != "windows" {
+			old = filepath.Join(filepath.Dir(data), strings.ToLower(name))
+		}
+		_, taken := os.Stat(data)
+		_, gone := os.Stat(old)
+		if taken != nil && gone == nil {
+			if answers(filepath.Join(old, "running.json"), name) {
+				return name
+			}
+			// Beeruva 2.1 starts the setup from inside this folder, so it stays locked until the setup has ended.
+			err := os.Rename(old, data)
+			for i := 0; err != nil && i < 60; i++ {
+				time.Sleep(250 * time.Millisecond)
+				err = os.Rename(old, data)
+			}
+			if err != nil {
+				return name
+			}
+			os.Remove(filepath.Join(data, "running.json"))
+		}
+		sys.MoveAutostart(name)
 	}
-	if data != sys.DataDir() {
-		return true
-	}
-	defer sys.MoveAutostart("Sardu")
-	if _, err := os.Stat(data); err == nil {
-		return true
-	}
-	if _, err := os.Stat(old); err != nil {
-		return true
-	}
-	if answers(filepath.Join(old, "running.json"), "Sardu") || os.Rename(old, data) != nil {
-		return false
-	}
-	os.Remove(filepath.Join(data, "running.json"))
-	return true
+	return ""
 }
 
 // answers reports whether an app with that name is running at the address saved in its lock file.
@@ -163,8 +181,8 @@ func answers(lock, name string) bool {
 
 func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 	systray.SetIcon(icon)
-	systray.SetTooltip("Beeruva")
-	open := systray.AddMenuItem("Open Beeruva", "")
+	systray.SetTooltip("Namakaran")
+	open := systray.AddMenuItem("Open Namakaran", "")
 	pause := systray.AddMenuItemCheckbox("Pause", "", e.Status().Hold == "paused")
 	systray.AddSeparator()
 	stop := systray.AddMenuItem("Quit", "")
@@ -189,14 +207,14 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 				return
 			case <-t.C:
 				st := e.Status()
-				tip := "Beeruva: every name is clear"
+				tip := "Namakaran: every name is clear"
 				if st.Hold == "paused" { // it can also be paused from the window
-					tip = "Beeruva: paused"
+					tip = "Namakaran: paused"
 					pause.Check()
 				} else if pause.Uncheck(); st.Left > 0 {
-					tip = fmt.Sprintf("Beeruva: %d to name", st.Left)
+					tip = fmt.Sprintf("Namakaran: %d to name", st.Left)
 				} else if st.Check > 0 {
-					tip = fmt.Sprintf("Beeruva: %d to check", st.Check)
+					tip = fmt.Sprintf("Namakaran: %d to check", st.Check)
 				}
 				if tip != last {
 					systray.SetTooltip(tip)
@@ -207,9 +225,9 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 	}()
 }
 
-// running returns the version of the Beeruva that is running now, or nothing. Version 1 did not write its number.
-func running(lock string) string {
-	if !answers(lock, "Beeruva") {
+// running returns the version of the app that is running now under that name, or nothing. Version 1 did not write its number.
+func running(lock, name string) string {
+	if !answers(lock, name) {
 		return ""
 	}
 	var i instance
@@ -222,7 +240,7 @@ func running(lock string) string {
 	return i.Version
 }
 
-// tellOther asks a Beeruva that is already running to open its window or to stop.
+// tellOther asks a Namakaran that is already running to open its window or to stop.
 func tellOther(lock, what string) bool {
 	b, err := os.ReadFile(lock)
 	if err != nil {
@@ -260,7 +278,7 @@ func closeOthers(lock string, real, mine bool) (exes []string) {
 		}
 	}
 	wait := time.Second
-	if tellOther(lock, "/stop") {
+	if tellOther(lock, "/stop") || real && !mine && tellOther(beeruva(), "/stop") {
 		wait = 15 * time.Second
 	}
 	for _, c := range list {
@@ -269,6 +287,9 @@ func closeOthers(lock string, real, mine bool) (exes []string) {
 	}
 	if real {
 		os.Remove(lock) // left behind by a copy that had to be stopped
+		if !mine {
+			os.Remove(beeruva())
+		}
 	}
 	return exes
 }
@@ -286,7 +307,8 @@ func recycleOld(exes []string) {
 			continue
 		}
 		if sys.Recycle(dir) == nil { // unpacking the download made a folder around it, which is now empty
-			if up := filepath.Dir(dir); strings.HasPrefix(strings.ToLower(filepath.Base(up)), "beeruva") {
+			up := filepath.Dir(dir)
+			if name := strings.ToLower(filepath.Base(up)); strings.HasPrefix(name, "namakaran") || strings.HasPrefix(name, "beeruva") {
 				os.Remove(up) // fails when anything is left in it
 			}
 		}
@@ -298,7 +320,7 @@ func onlyApp(dir string) bool {
 	list, err := os.ReadDir(dir)
 	for _, f := range list {
 		switch strings.ToLower(f.Name()) {
-		case "beeruva.exe", "readme.md", "readme.txt", "third_party.txt", "setup-ai.ps1":
+		case "namakaran.exe", "beeruva.exe", "readme.md", "readme.txt", "third_party.txt", "setup-ai.ps1":
 		default:
 			return false
 		}

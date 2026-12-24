@@ -21,10 +21,10 @@ import (
 // Variables, so the update test can point them at itself.
 var (
 	feed  = "https://api.github.com/repos/Tejareddy4/Beeruva/releases/latest"
-	files = "https://github.com/Tejareddy4/Beeruva/releases/download/"
+	files = "https://github.com/Tejareddy4/" // any repository of the owner, so that the repository can be renamed
 )
 
-const setupFile = "Beeruva-Setup.exe"
+const setupFile = "Namakaran-Setup.exe"
 
 // Status is what the screen shows.
 type Status struct {
@@ -131,7 +131,7 @@ type release struct {
 // Check asks the download page for the newest version. Nothing about the person or their files is sent.
 func (u *Updater) Check() {
 	r, _ := http.NewRequest("GET", feed, nil)
-	r.Header.Set("User-Agent", "Beeruva")
+	r.Header.Set("User-Agent", "Namakaran")
 	c := http.Client{Timeout: 20 * time.Second}
 	res, err := c.Do(r)
 	if err != nil {

@@ -1,6 +1,6 @@
-Beeruva includes the open-source libraries below.
+Namakaran includes the open-source libraries below.
 
-The local AI is not part of the app. When you press Download, Beeruva fetches it from its makers:
+The local AI is not part of the app. When you press Download, Namakaran fetches it from its makers:
 llama.cpp (MIT licence, https://github.com/ggml-org/llama.cpp) and Qwen3.5-0.8B (Apache License 2.0, https://huggingface.co/Qwen/Qwen3.5-0.8B; converted by unsloth).
 
 ======================================================================

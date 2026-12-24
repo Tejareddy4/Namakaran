@@ -58,7 +58,7 @@ func FreeRAMMB() int {
 
 func DataDir() string {
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, ".local", "share", "beeruva")
+	return filepath.Join(h, ".local", "share", "namakaran")
 }
 
 // MoveNoReplace moves a file and fails if the target already exists.

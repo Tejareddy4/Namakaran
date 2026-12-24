@@ -165,7 +165,7 @@ func Autostart() bool {
 		return false
 	}
 	defer k.Close()
-	v, _, err := k.GetStringValue("Beeruva")
+	v, _, err := k.GetStringValue("Namakaran")
 	return err == nil && v != ""
 }
 
@@ -176,7 +176,7 @@ func SetAutostart(on bool) error {
 	}
 	defer k.Close()
 	if !on {
-		if err := k.DeleteValue("Beeruva"); err != nil && !errors.Is(err, registry.ErrNotExist) {
+		if err := k.DeleteValue("Namakaran"); err != nil && !errors.Is(err, registry.ErrNotExist) {
 			return err
 		}
 		return nil
@@ -185,7 +185,7 @@ func SetAutostart(on bool) error {
 	if err != nil {
 		return err
 	}
-	return k.SetStringValue("Beeruva", `"`+exe+`" --background`)
+	return k.SetStringValue("Namakaran", `"`+exe+`" --background`)
 }
 
 // MoveAutostart replaces a "start with Windows" entry left by an older name of the app.
@@ -214,7 +214,7 @@ func Ask(title, text string) bool {
 	return r == 6 // Yes
 }
 
-// Others lists the other running copies of this app, whatever their version. The caller must Close each one.
+// Others lists the other running copies of this app, whatever their version, also under its earlier name Beeruva. The caller must Close each one.
 func Others() (out []Copy) {
 	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
 	if err != nil {
@@ -224,7 +224,8 @@ func Others() (out []Copy) {
 	var p windows.ProcessEntry32
 	p.Size = uint32(unsafe.Sizeof(p))
 	for err = windows.Process32First(snap, &p); err == nil; err = windows.Process32Next(snap, &p) {
-		if !strings.EqualFold(windows.UTF16ToString(p.ExeFile[:]), "Beeruva.exe") || p.ProcessID == windows.GetCurrentProcessId() {
+		name := strings.ToLower(windows.UTF16ToString(p.ExeFile[:]))
+		if name != "namakaran.exe" && name != "beeruva.exe" || p.ProcessID == windows.GetCurrentProcessId() {
 			continue
 		}
 		h, err := windows.OpenProcess(windows.SYNCHRONIZE|windows.PROCESS_TERMINATE|windows.PROCESS_QUERY_LIMITED_INFORMATION, false, p.ProcessID)
@@ -274,10 +275,10 @@ func Drives() []string {
 
 func DataDir() string {
 	if d := os.Getenv("LOCALAPPDATA"); d != "" {
-		return filepath.Join(d, "Beeruva")
+		return filepath.Join(d, "Namakaran")
 	}
 	h, _ := os.UserHomeDir()
-	return filepath.Join(h, "AppData", "Local", "Beeruva")
+	return filepath.Join(h, "AppData", "Local", "Namakaran")
 }
 
 func long(p string) string {

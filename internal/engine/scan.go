@@ -24,7 +24,7 @@ var skipDirs = map[string]bool{"node_modules": true, "appdata": true, "$recycle.
 var projectMarks = map[string]bool{".git": true, "package.json": true, "pom.xml": true, "build.gradle": true, "go.mod": true, "cargo.toml": true,
 	"pyproject.toml": true, "requirements.txt": true, "composer.json": true, "wp-config.php": true, "manage.py": true, "index.html": true}
 
-// renames lists the file types Beeruva may rename. Text such as .md and .csv is left out, because programs often look for those by name.
+// renames lists the file types Namakaran may rename. Text such as .md and .csv is left out, because programs often look for those by name.
 func renames(ext string) bool {
 	switch ext {
 	case "md", "csv", "eml", "msg":

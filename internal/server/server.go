@@ -89,19 +89,19 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 	s.mu.Unlock()
 	if !ok || time.Now().After(end) {
 		w.WriteHeader(http.StatusForbidden)
-		fmt.Fprint(w, "This link was already used. Open Beeruva again from its icon.")
+		fmt.Fprint(w, "This link was already used. Open Namakaran again from its icon.")
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
 	// A page, not a redirect: a strict cookie is not sent on a redirect that began outside the browser.
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Beeruva</title><link rel="icon" href="data:,">`)
+	fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Namakaran</title><link rel="icon" href="data:,">`)
 }
 
 // quitSoon lets the answer reach the caller first.
 func (s *Server) quitSoon() { go func() { time.Sleep(200 * time.Millisecond); s.Quit() }() }
 
-func (s *Server) cookieName() string { return "beeruva" + strconv.Itoa(s.port) }
+func (s *Server) cookieName() string { return "namakaran" + strconv.Itoa(s.port) }
 
 func (s *Server) headers(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -123,7 +123,7 @@ func (s *Server) guard(next http.Handler) http.Handler {
 		c, err := r.Cookie(s.cookieName())
 		if err != nil || !equal(c.Value, s.cookie) {
 			w.WriteHeader(http.StatusForbidden)
-			fmt.Fprint(w, "Open Beeruva from its icon to see this page.")
+			fmt.Fprint(w, "Open Namakaran from its icon to see this page.")
 			return
 		}
 		if r.Method != "GET" && r.Header.Get("Content-Type") != "application/json" {

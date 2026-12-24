@@ -1,4 +1,4 @@
-# Beeruva's eyes: uses parts built into Windows to read pictures, scanned PDFs and videos.
+# Namakaran's eyes: uses parts built into Windows to read pictures, scanned PDFs and videos.
 # One request per line on standard input: {"path":"...","kind":"image|pdf|video","out":"..."}. One JSON reply per line.
 # It writes only the small preview named in "out". It never changes the file it looks at.
 $ErrorActionPreference = 'Stop'

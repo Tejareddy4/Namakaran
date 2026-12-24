@@ -204,7 +204,7 @@ func (e *Engine) AddFolder(p string, deep, auto bool) error {
 		return userErr(why)
 	}
 	if sys.Inside(e.Dir, p) {
-		return userErr("That folder holds Beeruva's own files.")
+		return userErr("That folder holds Namakaran's own files.")
 	}
 	err = e.exec(`INSERT INTO folders(path,key,deep,auto) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET deep=excluded.deep, auto=excluded.auto`, p, sys.PathKey(p), deep, auto)
 	e.changed()

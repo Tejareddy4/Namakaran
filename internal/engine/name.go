@@ -21,7 +21,7 @@ import (
 //
 //	new   not looked at yet
 //	wait  needs the AI
-//	plan  has a suggested name; renamed at once if its folder is on automatic and Beeruva is sure
+//	plan  has a suggested name; renamed at once if its folder is on automatic and Namakaran is sure
 //	stuck no name could be found; the person can type one
 //	ok    the name was fine already
 //	done  renamed
@@ -236,7 +236,7 @@ func (e *Engine) readOne(f row) {
 			note = "This file could not be read"
 		}
 	default:
-		note = "Old format that Beeruva cannot read"
+		note = "Old format that Namakaran cannot read"
 	}
 	r := classify.Document(s, f.text)
 	switch {
@@ -366,7 +366,7 @@ func (e *Engine) askOne(f row) error {
 			return nil
 		}
 	}
-	e.stuck(f, "Beeruva could not tell what this is")
+	e.stuck(f, "Namakaran could not tell what this is")
 	return nil
 }
 
@@ -374,7 +374,7 @@ func (e *Engine) askOne(f row) error {
 func (e *Engine) plan(f row, name, why, source string, sure bool) {
 	name = classify.SafeName(name)
 	if name == "" {
-		e.stuck(f, "Beeruva could not tell what this is")
+		e.stuck(f, "Namakaran could not tell what this is")
 		return
 	}
 	if f.ext != "" {
@@ -428,7 +428,7 @@ func (e *Engine) nameCopies() {
 	e.renameSure()
 }
 
-// renameSure renames what Beeruva is sure about, in folders where the person asked for that.
+// renameSure renames what Namakaran is sure about, in folders where the person asked for that.
 func (e *Engine) renameSure() {
 	r, err := e.DB.Query(`SELECT f.id FROM files f JOIN folders d ON d.id=f.root WHERE f.state='plan' AND f.sure=1 AND f.note='' AND d.auto=1 ORDER BY f.twin<>0,f.id`)
 	if err != nil {
