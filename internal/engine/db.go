@@ -1,13 +1,15 @@
-// Package engine indexes files, suggests names and folders, moves files safely and undoes moves.
+// Package engine watches folders, finds better names for badly named files, renames them in place and undoes renames.
 package engine
 
 import (
+	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	_ "modernc.org/sqlite"
 
@@ -18,60 +20,69 @@ import (
 
 const schema = `
 CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
-CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, deep INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, deep INTEGER NOT NULL DEFAULT 0, auto INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS files(
-  id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, dir TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
-  kind TEXT NOT NULL DEFAULT '', size INTEGER NOT NULL, mtime INTEGER NOT NULL, loose INTEGER NOT NULL DEFAULT 0, cloud INTEGER NOT NULL DEFAULT 0,
-  seen INTEGER NOT NULL DEFAULT 0, part TEXT NOT NULL DEFAULT '', full TEXT NOT NULL DEFAULT '',
-  w INTEGER NOT NULL DEFAULT 0, h INTEGER NOT NULL DEFAULT 0, taken TEXT NOT NULL DEFAULT '', camera INTEGER NOT NULL DEFAULT 0, look INTEGER NOT NULL DEFAULT 0,
-  readst INTEGER NOT NULL DEFAULT 0, note TEXT NOT NULL DEFAULT '', head TEXT NOT NULL DEFAULT '', type TEXT NOT NULL DEFAULT '',
-  aist INTEGER NOT NULL DEFAULT 0, aititle TEXT NOT NULL DEFAULT '');
+  id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, root INTEGER NOT NULL, dir TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
+  kind TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, cloud INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
+  part TEXT NOT NULL DEFAULT '', full TEXT NOT NULL DEFAULT '', twin INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL, newname TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 0,
+  note TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', thumb BLOB);
 CREATE INDEX IF NOT EXISTS files_size ON files(size);
+CREATE INDEX IF NOT EXISTS files_state ON files(state, mtime);
+CREATE INDEX IF NOT EXISTS files_path ON files(path);
 CREATE INDEX IF NOT EXISTS files_full ON files(full) WHERE full<>'';
-CREATE TABLE IF NOT EXISTS plans(
-  file INTEGER PRIMARY KEY, kind TEXT NOT NULL, folder TEXT NOT NULL, name TEXT NOT NULL, why TEXT NOT NULL, score INTEGER NOT NULL,
-  source TEXT NOT NULL, twin INTEGER NOT NULL DEFAULT 0, edited INTEGER NOT NULL DEFAULT 0, skipped INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, batch INTEGER NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS moves_batch ON moves(batch);
-CREATE VIRTUAL TABLE IF NOT EXISTS fts USING fts5(name, body, tokenize="unicode61 remove_diacritics 2 categories 'L* N* Co Mn Mc'", prefix='2 3');
 `
 
-// DupFolder holds extra copies. Files in it are never suggested as the copy to keep.
-const DupFolder = "_Duplicates"
+const setupBytes = ai.SetupBytes
 
 // Engine is the app's core.
 type Engine struct {
 	DB   *sql.DB
 	Dir  string
 	AI   *ai.Engine
-	read extract.Helper
+	read *extract.Reader
 
-	mu      sync.Mutex // one writer at a time: scan, apply or undo
+	// What the engine needs from outside, so tests can stand in for Windows and the model.
+	look    func(path, kind string) (string, []byte, error)
+	ready   func() bool
+	title   func(ctx context.Context, name, text string) (string, error)
+	see     func(ctx context.Context, jpeg []byte) (string, error)
+	recycle func(path string) error
+
+	mu      sync.Mutex // one writer at a time
 	busy    atomic.Bool
-	pause   atomic.Bool // set while the person is waiting on an apply or undo
+	paused  atomic.Bool
+	force   atomic.Bool
+	batch   int64 // history entry for the automatic renames of this round
 	prog    progress
-	wake    chan bool // true for a scan the person asked for
-	aiNow   atomic.Bool
-	dirty   chan struct{}
+	wake    chan struct{}
 	rewatch chan struct{}
 	stop    chan struct{}
 }
 
 type progress struct {
 	sync.Mutex
-	Phase       string
-	Done, Total int
-	Last        int64
-	Skipped     int
-	AIError     string
+	Phase, File, Hold string
+	ID                int64
+	Done              int
+	Base              int // files finished before the AI phase began
+	Began             time.Time
+	Last              int64
+	AIError           string
+	Got               int64
+	Cancel            context.CancelFunc // set while the model is being downloaded
 }
 
-func (p *progress) set(phase string, done, total int) {
-	p.Lock()
-	p.Phase, p.Done, p.Total = phase, done, total
-	p.Unlock()
+func (e *Engine) show(phase string, id int64, file string) {
+	e.prog.Lock()
+	e.prog.Phase, e.prog.ID, e.prog.File = phase, id, file
+	e.prog.Unlock()
 }
+
+func (e *Engine) setLast() { e.prog.Lock(); e.prog.Last = time.Now().Unix(); e.prog.Unlock() }
 
 // Open opens or creates the index in dir.
 func Open(dir string) (*Engine, error) {
@@ -86,25 +97,42 @@ func Open(dir string) (*Engine, error) {
 	}
 	db.SetMaxOpenConns(3)
 	db.SetMaxIdleConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if err := prepare(db); err != nil {
 		db.Close()
 		return nil, err
 	}
-	e := &Engine{DB: db, Dir: dir, AI: &ai.Engine{Dir: filepath.Join(dir, "ai")}, wake: make(chan bool, 1),
-		dirty: make(chan struct{}, 1), rewatch: make(chan struct{}, 1), stop: make(chan struct{})}
-	if h, err := os.UserHomeDir(); err == nil && e.Get("library", "") == "" {
-		old := filepath.Join(h, "Sardu Library") // the app's first name; keep using that folder if it is there
-		if st, err := os.Stat(old); err == nil && st.IsDir() {
-			e.Set("library", old)
-		}
-	}
+	e := &Engine{DB: db, Dir: dir, AI: &ai.Engine{Dir: filepath.Join(dir, "ai")}, read: extract.NewReader(dir), recycle: sys.Recycle,
+		wake: make(chan struct{}, 1), rewatch: make(chan struct{}, 1), stop: make(chan struct{})}
+	e.look, e.ready, e.title, e.see = e.read.Look, e.AI.Ready, e.AI.Title, e.AI.See
+	e.paused.Store(e.Get("paused") != "")
 	e.recover()
 	return e, nil
+}
+
+// prepare creates the tables. An index from version 1, which sorted files into folders, keeps its watched folders and
+// its history, so old moves can still be undone. Those folders start with automatic renaming off.
+func prepare(db *sql.DB) error {
+	var version, old int
+	db.QueryRow(`PRAGMA user_version`).Scan(&version)
+	db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE name='folders'`).Scan(&old)
+	if version < 2 && old > 0 {
+		for _, q := range []string{`DROP TABLE IF EXISTS files`, `DROP TABLE IF EXISTS plans`, `DROP TABLE IF EXISTS fts`, `ALTER TABLE folders ADD COLUMN auto INTEGER NOT NULL DEFAULT 0`} {
+			if _, err := db.Exec(q); err != nil && !strings.Contains(err.Error(), "duplicate column") {
+				return err
+			}
+		}
+	}
+	if _, err := db.Exec(schema); err != nil {
+		return err
+	}
+	_, err := db.Exec(`PRAGMA user_version=2`)
+	return err
 }
 
 // Close stops helpers and closes the index.
 func (e *Engine) Close() {
 	close(e.stop)
+	e.CancelSetup()
 	e.AI.Stop()
 	e.read.Close()
 	e.mu.Lock()
@@ -112,56 +140,53 @@ func (e *Engine) Close() {
 	e.DB.Close()
 }
 
-// Get reads a setting.
-func (e *Engine) Get(k, def string) string {
-	var v string
-	if e.DB.QueryRow(`SELECT v FROM settings WHERE k=?`, k).Scan(&v) != nil {
-		return def
+func (e *Engine) stopped() bool {
+	select {
+	case <-e.stop:
+		return true
+	default:
+		return false
 	}
-	return v
+}
+
+func (e *Engine) exec(q string, a ...any) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	_, err := e.DB.Exec(q, a...)
+	return err
+}
+
+// Get reads a setting.
+func (e *Engine) Get(k string) (v string) {
+	e.DB.QueryRow(`SELECT v FROM settings WHERE k=?`, k).Scan(&v)
+	return
 }
 
 // Set saves a setting.
 func (e *Engine) Set(k, v string) error {
-	_, err := e.DB.Exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
-	return err
-}
-
-// Library is the folder where sorted files go.
-func (e *Engine) Library() string {
-	h, _ := os.UserHomeDir()
-	return e.Get("library", filepath.Join(h, "Beeruva Library"))
-}
-
-// InCloud reports whether a path sits in a folder that a sync app copies to the internet.
-func InCloud(p string) bool {
-	low := strings.ToLower(filepath.ToSlash(p))
-	for _, n := range []string{"/onedrive", "/dropbox", "/google drive", "/my drive", "/icloud"} {
-		if strings.Contains(low, n) {
-			return true
-		}
-	}
-	return false
+	return e.exec(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`, k, v)
 }
 
 // Folder is a watched folder.
 type Folder struct {
-	ID   int64  `json:"id"`
-	Path string `json:"path"`
-	Deep bool   `json:"deep"`
+	ID    int64  `json:"id"`
+	Path  string `json:"path"`
+	Deep  bool   `json:"deep"` // also the folders inside it
+	Auto  bool   `json:"auto"` // rename without asking
+	Files int    `json:"files"`
 }
 
 // Folders lists the watched folders.
 func (e *Engine) Folders() []Folder {
 	out := []Folder{}
-	r, err := e.DB.Query(`SELECT id,path,deep FROM folders ORDER BY path`)
+	r, err := e.DB.Query(`SELECT id,path,deep,auto,(SELECT COUNT(*) FROM files WHERE root=folders.id) FROM folders ORDER BY path`)
 	if err != nil {
 		return out
 	}
 	defer r.Close()
 	for r.Next() {
 		var f Folder
-		if r.Scan(&f.ID, &f.Path, &f.Deep) == nil {
+		if r.Scan(&f.ID, &f.Path, &f.Deep, &f.Auto, &f.Files) == nil {
 			out = append(out, f)
 		}
 	}
@@ -169,7 +194,7 @@ func (e *Engine) Folders() []Folder {
 }
 
 // AddFolder starts watching a folder.
-func (e *Engine) AddFolder(p string) error {
+func (e *Engine) AddFolder(p string, deep, auto bool) error {
 	p = filepath.Clean(strings.TrimSpace(p))
 	st, err := os.Stat(p)
 	if err != nil || !st.IsDir() || !filepath.IsAbs(p) {
@@ -178,27 +203,24 @@ func (e *Engine) AddFolder(p string) error {
 	if why := sys.ProtectedFolder(p); why != "" {
 		return userErr(why)
 	}
-	if sys.Inside(p, e.Library()) {
-		return userErr("That folder is part of your library, which is already covered.")
-	}
 	if sys.Inside(e.Dir, p) {
 		return userErr("That folder holds Beeruva's own files.")
 	}
-	_, err = e.DB.Exec(`INSERT INTO folders(path,key) VALUES(?,?) ON CONFLICT(key) DO NOTHING`, p, sys.PathKey(p))
+	err = e.exec(`INSERT INTO folders(path,key,deep,auto) VALUES(?,?,?,?) ON CONFLICT(key) DO UPDATE SET deep=excluded.deep, auto=excluded.auto`, p, sys.PathKey(p), deep, auto)
+	e.changed()
+	return err
+}
+
+// SetFolder changes how a folder is handled.
+func (e *Engine) SetFolder(id int64, deep, auto bool) error {
+	err := e.exec(`UPDATE folders SET deep=?,auto=? WHERE id=?`, deep, auto, id)
 	e.changed()
 	return err
 }
 
 // RemoveFolder stops watching a folder. No file is touched.
 func (e *Engine) RemoveFolder(id int64) error {
-	_, err := e.DB.Exec(`DELETE FROM folders WHERE id=?`, id)
-	e.changed()
-	return err
-}
-
-// SetDeep chooses whether files in subfolders should be sorted too.
-func (e *Engine) SetDeep(id int64, deep bool) error {
-	_, err := e.DB.Exec(`UPDATE folders SET deep=? WHERE id=?`, deep, id)
+	err := e.exec(`DELETE FROM folders WHERE id=?`, id)
 	e.changed()
 	return err
 }
@@ -208,7 +230,7 @@ func (e *Engine) changed() {
 	case e.rewatch <- struct{}{}:
 	default:
 	}
-	e.Scan(true)
+	e.Wake()
 }
 
 type userErr string

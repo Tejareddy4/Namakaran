@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"unsafe"
 
@@ -27,10 +28,9 @@ const (
 )
 
 var (
-	user32           = windows.NewLazySystemDLL("user32.dll")
+	shell32          = windows.NewLazySystemDLL("shell32.dll")
+	fileOperation    = shell32.NewProc("SHFileOperationW")
 	kernel32         = windows.NewLazySystemDLL("kernel32.dll")
-	getLastInput     = user32.NewProc("GetLastInputInfo")
-	getTickCount     = kernel32.NewProc("GetTickCount")
 	getPower         = kernel32.NewProc("GetSystemPowerStatus")
 	globalMemory     = kernel32.NewProc("GlobalMemoryStatusEx")
 	setPriorityClass = kernel32.NewProc("SetPriorityClass")
@@ -84,19 +84,53 @@ func LowerPriority() {
 	setPriorityClass.Call(uintptr(windows.CurrentProcess()), windows.BELOW_NORMAL_PRIORITY_CLASS)
 }
 
-// Quiet hides the console window of a helper process and gives it the lowest priority.
+// Quiet hides the console window of a helper process and lets the person's own programs go first.
+// Not IDLE_PRIORITY_CLASS: Windows then starved the AI for over a minute, even with the processor nearly free.
 func Quiet(c *exec.Cmd) {
-	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | windows.IDLE_PRIORITY_CLASS}
+	c.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: createNoWindow | windows.BELOW_NORMAL_PRIORITY_CLASS}
 }
 
-func IdleSeconds() int {
-	var li struct{ size, time uint32 }
-	li.size = uint32(unsafe.Sizeof(li))
-	if r, _, _ := getLastInput.Call(uintptr(unsafe.Pointer(&li))); r == 0 {
+// job closes its members when this app ends, however it ends.
+var job = sync.OnceValue(func() windows.Handle {
+	h, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
 		return 0
 	}
-	now, _, _ := getTickCount.Call()
-	return int(uint32(now)-li.time) / 1000
+	var i windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+	i.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	windows.SetInformationJobObject(h, windows.JobObjectExtendedLimitInformation, uintptr(unsafe.Pointer(&i)), uint32(unsafe.Sizeof(i)))
+	return h
+})
+
+// Tie makes a started helper close together with this app, even after a crash, so the model never stays in memory alone.
+func Tie(c *exec.Cmd) {
+	if p, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(c.Process.Pid)); err == nil {
+		windows.AssignProcessToJobObject(job(), p)
+		windows.CloseHandle(p)
+	}
+}
+
+// Recycle sends a file to the Recycle Bin. Windows asks first if the drive has none.
+func Recycle(p string) error {
+	from, err := windows.UTF16FromString(p)
+	if err != nil {
+		return err
+	}
+	from = append(from, 0) // the list of files ends with an empty name
+	op := struct {
+		hwnd     uintptr
+		what     uint32
+		from, to *uint16
+		flags    uint16
+		aborted  int32
+		names    uintptr
+		title    *uint16
+	}{what: 3 /* delete */, from: &from[0], flags: 0x40 | 0x10 | 0x4 | 0x400 | 0x4000} // allow undo, no questions, silent, no error box, warn before a real delete
+	r, _, _ := fileOperation.Call(uintptr(unsafe.Pointer(&op)))
+	if r != 0 || op.aborted != 0 {
+		return errors.New("Windows could not move it to the Recycle Bin")
+	}
+	return nil
 }
 
 func OnBattery() bool {

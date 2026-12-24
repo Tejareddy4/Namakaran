@@ -22,7 +22,8 @@ func Reveal(p string) error           { return exec.Command("xdg-open", filepath
 func OpenUI(url string) error         { return exec.Command("xdg-open", url).Start() }
 func LowerPriority()                  { _ = syscall.Setpriority(syscall.PRIO_PROCESS, 0, 10) }
 func Quiet(*exec.Cmd)                 {}
-func IdleSeconds() int                { return 3600 }
+func Tie(*exec.Cmd)                   {}
+func Recycle(p string) error          { return exec.Command("gio", "trash", p).Run() }
 func OnBattery() bool                 { return false }
 func Autostart() bool                 { return false }
 func SetAutostart(bool) error         { return nil }

@@ -1,4 +1,4 @@
-// Beeruva keeps folders tidy: it finds copies, gives files clear names, sorts them and finds them again.
+// Beeruva gives badly named photos, videos and documents clear names, using what is inside them.
 // Everything runs on this computer.
 package main
 
@@ -33,11 +33,12 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-const version = "1.2.0"
+const version = "2.0.0"
 
 type instance struct {
-	Port   int
-	Secret string
+	Port    int
+	Secret  string
+	Version string
 }
 
 func main() {
@@ -53,13 +54,16 @@ func main() {
 
 	debug.SetGCPercent(60)
 	debug.SetMemoryLimit(120 << 20)
-	sys.LowerPriority()
 
 	if !adoptOld(*data) {
 		sys.Alert("Beeruva", "Beeruva is the new name of Sardu, and the old app is still running.\n\nRight-click its icon near the clock, choose Quit, then open Beeruva again. Your settings and history will carry over.")
 		os.Exit(1)
 	}
 	lock := filepath.Join(*data, "running.json")
+	if other := running(lock); other != "" && other != version {
+		sys.Alert("Beeruva", "An older Beeruva is still running.\n\nRight-click its icon near the clock, choose Quit, then open this one again. Your folders and history carry over.")
+		os.Exit(1)
+	}
 	if wakeOther(lock) {
 		return
 	}
@@ -80,7 +84,7 @@ func main() {
 		sys.Alert("Beeruva", "Beeruva could not start.\n\n"+err.Error())
 		os.Exit(1)
 	}
-	b, _ := json.Marshal(instance{p, s.Secret})
+	b, _ := json.Marshal(instance{p, s.Secret, version})
 	os.WriteFile(lock, b, 0o600)
 	go e.Run()
 
@@ -147,7 +151,7 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 	systray.SetIcon(icon)
 	systray.SetTooltip("Beeruva")
 	open := systray.AddMenuItem("Open Beeruva", "")
-	scan := systray.AddMenuItem("Scan now", "")
+	pause := systray.AddMenuItemCheckbox("Pause", "", e.Status().Hold == "paused")
 	systray.AddSeparator()
 	stop := systray.AddMenuItem("Quit", "")
 	systray.SetOnTapped(func() { sys.OpenUI(s.Link()) })
@@ -158,8 +162,12 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 			select {
 			case <-open.ClickedCh:
 				sys.OpenUI(s.Link())
-			case <-scan.ClickedCh:
-				e.Scan(true)
+			case <-pause.ClickedCh:
+				if e.Pause(!pause.Checked()); pause.Checked() {
+					pause.Uncheck()
+				} else {
+					pause.Check()
+				}
 			case <-stop.ClickedCh:
 				quit()
 			case <-done:
@@ -167,11 +175,14 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 				return
 			case <-t.C:
 				st := e.Status()
-				tip := "Beeruva: all tidy"
-				if n := st.Sort + st.Copies; n == 1 {
-					tip = "Beeruva: 1 file waiting"
-				} else if n > 1 {
-					tip = fmt.Sprintf("Beeruva: %d files waiting", n)
+				tip := "Beeruva: every name is clear"
+				if st.Hold == "paused" { // it can also be paused from the window
+					tip = "Beeruva: paused"
+					pause.Check()
+				} else if pause.Uncheck(); st.Left > 0 {
+					tip = fmt.Sprintf("Beeruva: %d to name", st.Left)
+				} else if st.Check > 0 {
+					tip = fmt.Sprintf("Beeruva: %d to check", st.Check)
 				}
 				if tip != last {
 					systray.SetTooltip(tip)
@@ -180,6 +191,21 @@ func tray(e *engine.Engine, s *server.Server, quit func(), done chan struct{}) {
 			}
 		}
 	}()
+}
+
+// running returns the version of the Beeruva that is running now, or nothing. Version 1 did not write its number.
+func running(lock string) string {
+	if !answers(lock, "Beeruva") {
+		return ""
+	}
+	var i instance
+	if b, err := os.ReadFile(lock); err != nil || json.Unmarshal(b, &i) != nil {
+		return ""
+	}
+	if i.Version == "" {
+		return "1"
+	}
+	return i.Version
 }
 
 // wakeOther asks an already running Beeruva to open its window.

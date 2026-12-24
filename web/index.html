@@ -9,32 +9,16 @@
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<aside class="side" id="side" aria-label="Main menu">
-  <div class="brand"><img src="/icon.png" alt="" width="34" height="34"><h1>Beeruva <span lang="te">బీరువా</span></h1></div>
-  <nav id="nav"></nav>
+<aside class="side">
+  <div class="brand"><img src="/icon.png" alt="" width="36" height="36"><h1>Beeruva <span lang="te">బీరువా</span></h1></div>
+  <nav id="nav" aria-label="Main menu"></nav>
 </aside>
-<div class="veil" id="veil" hidden></div>
 <div class="app">
-  <header class="tools">
-    <button class="tool only-small" id="menu" type="button" aria-label="Open menu"></button>
-    <div class="title"><h2 id="title"></h2><p id="sub" role="status"></p></div>
-    <form class="find" id="find" role="search">
-      <input id="q" type="search" autocomplete="off" spellcheck="false" placeholder="Search names and text" aria-label="Search all files">
-    </form>
-    <button class="btn" id="scan" type="button"></button>
-    <button class="tool" id="help" type="button" aria-label="What the buttons do"></button>
-  </header>
-  <progress id="prog" hidden></progress>
-  <div class="work">
-    <main id="main" tabindex="-1"></main>
-    <aside class="info" id="info" aria-label="File details" hidden></aside>
-  </div>
-  <footer class="bar" id="bar" hidden></footer>
+  <section id="now" class="now" aria-label="Progress" hidden></section>
+  <main id="main" tabindex="-1"></main>
 </div>
-<div class="toast" id="toast" role="alert" hidden></div>
-<div class="tip" id="tip" role="tooltip" hidden></div>
+<div class="toast" id="toast" role="status" hidden></div>
 <dialog id="dlg" aria-labelledby="dlgTitle"></dialog>
-<datalist id="shelves"></datalist>
 <script src="/icons.js"></script>
 <script src="/app.js"></script>
 </body>

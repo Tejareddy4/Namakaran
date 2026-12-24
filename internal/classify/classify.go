@@ -7,14 +7,13 @@ import (
 	"unicode"
 )
 
-// Result is a suggestion for one file.
+// Result is what the word rules found out about one file.
 type Result struct {
-	Type   string // document type label, empty when unknown
-	Folder string
-	Name   string // new name without extension; empty keeps the current name
-	Score  int    // 0 to 100
-	Why    string
-	Who    string
+	Type  string // document type label, empty when unknown
+	Who   string // the person or company it belongs to
+	Date  string
+	Score int // 0 to 100
+	Why   string
 }
 
 func norm(s string) string {
@@ -97,16 +96,16 @@ func match(name, text string) []hits {
 	return out
 }
 
-// Rule is a personal rule: any file containing Word goes to Folder.
-type Rule struct{ Word, Folder string }
-
-// Document looks at a document's name and text and suggests a folder and a name.
-func Document(stem, text string, rules []Rule, rename string) Result {
+// Document looks at a document's name and text and says what it is.
+func Document(stem, text string) Result {
+	if reUID.MatchString(text) && strings.Contains(strings.ToLower(text), "government of india") {
+		text += "\nuidai" // the front of an Aadhaar card often does not say what it is in English
+	}
 	h := match(stem, text)
 	var r Result
 	if len(h) > 0 && h[0].score >= 2 {
 		best := h[0]
-		r.Type, r.Folder = best.t.Label, best.t.Folder
+		r.Type = best.t.Label
 		switch {
 		case best.score >= 7:
 			r.Score = 92
@@ -119,7 +118,7 @@ func Document(stem, text string, rules []Rule, rename string) Result {
 		default:
 			r.Score = 40
 		}
-		if len(h) > 1 && h[1].t.Folder != best.t.Folder && best.score-h[1].score < 2 {
+		if len(h) > 1 && h[1].t.Group != best.t.Group && best.score-h[1].score < 2 {
 			r.Score -= 25
 		}
 		w := uniq(best.words)
@@ -128,29 +127,8 @@ func Document(stem, text string, rules []Rule, rename string) Result {
 		}
 		r.Why = "Mentions " + quoteList(w)
 		r.Who = who(best.t, text)
-		junk := Unclear(stem)
-		date := BestDate(text, stem, best.t.Monthly)
-		if !junk && r.Score >= 80 && (r.Who != "" || date != "") {
-			junk = addsNothing(stem, best.t) // "payslip.pdf" is true, but which month?
-		}
-		if rename == "all" || rename != "never" && junk {
-			parts := []string{r.Type}
-			if r.Who != "" {
-				parts = append(parts, r.Who)
-			}
-			if date != "" {
-				parts = append(parts, date)
-			}
-			r.Name = strings.Join(parts, " - ")
-		}
-	}
-	if len(rules) > 0 {
-		all := norm(stem + " " + text)
-		for _, u := range rules {
-			if k := strings.TrimSpace(norm(u.Word)); k != "" && strings.Contains(all, " "+k+" ") {
-				r.Folder, r.Score, r.Why = u.Folder, 95, `Your rule for "`+u.Word+`"`
-				break
-			}
+		if best.t.Group != "Identity" { // the dates on an ID card are birthdays
+			r.Date = BestDate(text, stem, best.t.Monthly)
 		}
 	}
 	return r
@@ -195,15 +173,18 @@ var reCamel = regexp.MustCompile(`([a-z])([A-Z])`)
 func splitCamel(s string) string { return reCamel.ReplaceAllString(s, "$1 $2") }
 
 var (
-	reJunk = regexp.MustCompile(`(?i)^((download(ed)?|doc(ument)?|scan(ned)?|img|image|pic|photo|file|untitled|new( microsoft)?( word| excel| text| powerpoint| rich text)?( document| worksheet| presentation)?|unnamed|temp|tmp|test|copy( of)?|final|attachment|pdf|print|page|output|export|data|response|report|letter|form|note|notes|abc|xyz|aaa|adobe scan|camscanner|whatsapp (image|document|video|audio)|book|sheet|presentation|view|get|index|converted|merged|signed|compressed|statement|invoice|bill|receipt|certificate|application|e?ticket)[\s_\-]*)+[\s_\-().0-9]*$`)
-	reCopy = regexp.MustCompile(`(?i)(\s*\(\d+\)|\s*-\s*copy(\s*\(\d+\))?|\s+copy)+$`)
+	reJunk = regexp.MustCompile(`(?i)^((download(ed)?|doc(ument)?|scan(ned)?|img|image|pic|photo|file|untitled|new( microsoft)?( word| excel| text| powerpoint| rich text)?( document| worksheet| presentation| folder)?|unnamed|temp|tmp|test|copy( of)?|final|attachment|pdf|print|page|output|export|data|response|report|letter|form|note|notes|abc|xyz|aaa|others?|screen ?shot|snip|video|vid|mov|movie|clip|dsc|dscn|pxl|photos?|capture|adobe scan|camscanner|whatsapp (image|document|video|audio)|book|sheet|presentation|view|get|index|converted|merged|signed|compressed|statement|invoice|bill|receipt|certificate|application|e?ticket)[\s_\-]*)+(?:[\s_\-().0-9]|\bat\b|\b[ap]m\b)*$`)
+	reCopy = regexp.MustCompile(`(?i)([\s_\-]*\(\d{1,3}\)|[\s_\-]+copy[\s_\-]*(\(?\d{1,3}\)?)?)+$`)
+	reOf   = regexp.MustCompile(`(?i)^(copy[\s_\-]+(\(\d{1,3}\)\s*)?of[\s_\-]+)+`)
 	reHex  = regexp.MustCompile(`(?i)^[0-9a-f]{8,}(-[0-9a-f]{4,})*$`)
 	reWA   = regexp.MustCompile(`(?i)^(doc|img|vid|aud|ptt|stk)-\d{8}-wa\d+`)
 	reDate = regexp.MustCompile(`\d+`)
 )
 
-// CopyStem removes " (1)" and " - Copy" endings.
-func CopyStem(stem string) string { return strings.TrimSpace(reCopy.ReplaceAllString(stem, "")) }
+// CopyStem removes "Copy of" and endings such as " (1)" and " - Copy - Copy (2)".
+func CopyStem(stem string) string {
+	return strings.TrimSpace(reCopy.ReplaceAllString(reOf.ReplaceAllString(stem, ""), ""))
+}
 
 // Unclear reports whether a file name says nothing useful, such as "scan0042" or "download (3)".
 func Unclear(stem string) bool {

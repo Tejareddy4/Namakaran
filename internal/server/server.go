@@ -18,7 +18,6 @@ import (
 	"sync"
 	"time"
 
-	"beeruva/internal/ai"
 	"beeruva/internal/engine"
 	"beeruva/internal/sys"
 )
@@ -145,13 +144,14 @@ func send(w http.ResponseWriter, v any, err error) {
 }
 
 type input struct {
-	ID       int64             `json:"id"`
-	IDs      []int64           `json:"ids"`
-	Path     string            `json:"path"`
-	Folder   string            `json:"folder"`
-	Name     string            `json:"name"`
-	On       bool              `json:"on"`
-	Settings map[string]string `json:"settings"`
+	ID    int64         `json:"id"`
+	IDs   []int64       `json:"ids"`
+	Batch int64         `json:"batch"`
+	Files []engine.Want `json:"files"`
+	Path  string        `json:"path"`
+	On    bool          `json:"on"`
+	Deep  bool          `json:"deep"`
+	Auto  bool          `json:"auto"`
 }
 
 func post(m *http.ServeMux, path string, fn func(in input) (any, error)) {
@@ -172,96 +172,60 @@ func (s *Server) routes(m *http.ServeMux) {
 		m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) { send(w, fn(r), nil) })
 	}
 	get("/api/status", func(*http.Request) any { return e.Status() })
-	get("/api/suggestions", func(r *http.Request) any { return e.Suggestions(r.URL.Query().Get("skipped") == "1") })
-	get("/api/history", func(*http.Request) any { return e.History() })
-	get("/api/shelves", func(*http.Request) any { return e.Shelves() })
-	get("/api/search", func(r *http.Request) any {
-		q := r.URL.Query()
-		return e.Search(q.Get("q"), q.Get("folder"), 200)
-	})
-	get("/api/models", func(*http.Request) any {
-		return map[string]any{"models": e.AI.Models(), "dir": e.AI.Dir, "free": sys.FreeRAMMB()}
+	get("/api/list", func(r *http.Request) any { return e.List(r.URL.Query().Get("view")) })
+	get("/api/history", func(r *http.Request) any {
+		before, _ := strconv.ParseInt(r.URL.Query().Get("before"), 10, 64)
+		return e.History(before)
 	})
 	get("/api/browse", func(r *http.Request) any { return browse(r.URL.Query().Get("path")) })
 	get("/api/settings", func(*http.Request) any {
-		return map[string]any{"folders": e.Folders(), "library": e.Library(), "cloudy": engine.InCloud(e.Library()), "rename": e.Get("rename", "unclear"),
-			"rules": e.Get("rules", ""), "ai": e.Get("ai", ""), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir}
+		return map[string]any{"folders": e.Folders(), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir}
+	})
+	m.HandleFunc("GET /api/thumb", func(w http.ResponseWriter, r *http.Request) {
+		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
+		b := e.Thumb(id)
+		if len(b) == 0 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "image/jpeg")
+		w.Write(b)
 	})
 
-	post(m, "/api/scan", func(input) (any, error) { e.Scan(true); return nil, nil })
-	post(m, "/api/ainow", func(input) (any, error) { e.NameNow(); return nil, nil })
-	post(m, "/api/apply", func(in input) (any, error) { return e.Apply(in.IDs) })
-	post(m, "/api/undo", func(in input) (any, error) { return e.Undo(in.ID) })
-	post(m, "/api/edit", func(in input) (any, error) { return e.Edit(in.ID, in.Folder, in.Name) })
-	post(m, "/api/skip", func(in input) (any, error) { e.Skip(in.IDs, in.On); return nil, nil })
-	post(m, "/api/folders/add", func(in input) (any, error) { return nil, e.AddFolder(in.Path) })
+	post(m, "/api/scan", func(input) (any, error) { e.Wake(); return nil, nil })
+	post(m, "/api/pause", func(in input) (any, error) { e.Pause(in.On); return nil, nil })
+	post(m, "/api/force", func(input) (any, error) { e.Force(); return nil, nil })
+	post(m, "/api/rename", func(in input) (any, error) { return e.Rename(in.Files), nil })
+	post(m, "/api/undo", func(in input) (any, error) {
+		if in.Batch != 0 {
+			in.IDs = e.Batch(in.Batch)
+		}
+		return e.Undo(in.IDs), nil
+	})
+	post(m, "/api/keep", func(in input) (any, error) { e.Keep(in.IDs, in.On); return nil, nil })
+	post(m, "/api/recycle", func(in input) (any, error) { return e.Recycle(in.IDs), nil })
+	post(m, "/api/folders/add", func(in input) (any, error) { return nil, e.AddFolder(in.Path, in.Deep, in.Auto) })
+	post(m, "/api/folders/set", func(in input) (any, error) { return nil, e.SetFolder(in.ID, in.Deep, in.Auto) })
 	post(m, "/api/folders/remove", func(in input) (any, error) { return nil, e.RemoveFolder(in.ID) })
-	post(m, "/api/folders/deep", func(in input) (any, error) { return nil, e.SetDeep(in.ID, in.On) })
+	post(m, "/api/ai/setup", func(input) (any, error) { e.Setup(); return nil, nil })
+	post(m, "/api/ai/cancel", func(input) (any, error) { e.CancelSetup(); return nil, nil })
+	post(m, "/api/autostart", func(in input) (any, error) { return nil, sys.SetAutostart(in.On) })
 	post(m, "/api/quit", func(input) (any, error) {
 		go func() { time.Sleep(200 * time.Millisecond); s.Quit() }()
 		return nil, nil
 	})
-	post(m, "/api/file/open", func(in input) (any, error) {
-		p, kind, ok := e.Path(in.ID)
-		if !ok {
-			return nil, fmt.Errorf("the file is no longer in the index")
-		}
-		if _, err := os.Stat(p); err != nil {
-			return nil, fmt.Errorf("the file was moved or deleted. Scan again to refresh the list")
-		}
-		if kind == "app" || kind == "code" { // never run programs or scripts from here
-			return nil, sys.Reveal(p)
-		}
-		return nil, sys.OpenFile(p)
-	})
-	post(m, "/api/file/reveal", func(in input) (any, error) {
-		p, _, ok := e.Path(in.ID)
-		if !ok {
-			return nil, fmt.Errorf("the file is no longer in the index")
-		}
-		return nil, sys.Reveal(p)
-	})
-	post(m, "/api/settings", func(in input) (any, error) {
-		for k, v := range in.Settings {
-			switch k {
-			case "rename":
-				if v != "unclear" && v != "all" && v != "never" {
-					continue
-				}
-			case "library":
-				v = filepath.Clean(strings.TrimSpace(v))
-				if !filepath.IsAbs(v) {
-					return nil, fmt.Errorf("the library needs a full folder path")
-				}
-				if why := sys.ProtectedFolder(v); why != "" {
-					return nil, fmt.Errorf("%s", why)
-				}
-				for _, f := range e.Folders() {
-					if sys.PathKey(f.Path) == sys.PathKey(v) {
-						return nil, fmt.Errorf("the library must be a different folder from the ones being tidied")
-					}
-				}
-			case "autostart":
-				if err := sys.SetAutostart(v == "1"); err != nil {
-					return nil, err
-				}
-				continue
-			case "ai":
-				if v != "" && !strings.HasPrefix(v, "file:") && !strings.HasPrefix(v, "ollama:") {
-					return nil, ai.ErrNotLocal
-				}
-				e.DB.Exec(`UPDATE files SET aist=0`)
-			case "rules":
-			default:
-				continue
+	for path, fn := range map[string]func(string) error{"/api/file/open": sys.OpenFile, "/api/file/reveal": sys.Reveal} {
+		post(m, path, func(in input) (any, error) {
+			p, ok := e.Path(in.ID)
+			if !ok {
+				return nil, fmt.Errorf("the file is no longer in the index")
 			}
-			if err := e.Set(k, v); err != nil {
-				return nil, err
+			if _, err := os.Stat(p); err != nil {
+				return nil, fmt.Errorf("the file was moved or deleted")
 			}
-		}
-		e.Scan(true)
-		return nil, nil
-	})
+			return nil, fn(p)
+		})
+	}
 }
 
 type place struct {

@@ -177,7 +177,8 @@ var (
 	rePerson  = regexp.MustCompile(`(?:certify that|certified that|presented to|awarded to)\s*:?\s*(?:(?:Mr|Ms|Mrs|Sri|Smt|Kum|Miss|Shri)\b\.?\s*/?\s*)*` + person)
 	reNameIs  = regexp.MustCompile(`(?im)^\s*(?:patient name|name of the (?:patient|candidate|student|employee)|patient|candidate(?:'s)? name|student name|employee name|passenger name|insured name|name)[ \t]*[:\-][ \t]*(?:(?:Mr|Ms|Mrs|Sri|Smt|Kum|Miss|Shri|Master|Baby)\b\.?[ \t]*)?((?:[A-Za-z]+\.?[ \t]?){1,4})`)
 	reSeller  = regexp.MustCompile(`(?im)^\s*(?:sold by|seller|supplier|from|vendor)[ \t]*[:\-][ \t]*([A-Za-z][A-Za-z0-9&.,' \-]{3,48})`)
-	reNoTitle = regexp.MustCompile(`(?i)invoice|receipt|statement|date|page|gstin|original|duplicate|copy|phone|email|@|www|http|address|road|street|quotation|bill|order|payslip|salary|curriculum|resume|\bno\b|contact|mobile|certificate|report|government|department|:|\d{3}`)
+	rePaidTo  = regexp.MustCompile(`(?im)^\s*(?:paid|payment|sent|transferred) to[ \t]*:?[ \t]*\n?[ \t]*([A-Za-z][A-Za-z0-9&.,' \-]{2,48})`)
+	reNoTitle = regexp.MustCompile(`(?i)invoice|receipt|payment|paid|success|transaction|statement|date|page|gstin|original|duplicate|copy|phone|email|@|www|http|address|road|street|quotation|bill|order|payslip|salary|curriculum|resume|\bno\b|contact|mobile|certificate|report|government|department|:|\d{3}`)
 )
 
 func who(t *Type, text string) string {
@@ -196,6 +197,8 @@ func who(t *Type, text string) string {
 	case "Invoice", "Receipt", "Quotation", "Purchase Order":
 		if m := reSeller.FindStringSubmatch(text); m != nil {
 			w = m[1]
+		} else if m := rePaidTo.FindStringSubmatch(text); m != nil {
+			w = m[1]
 		} else {
 			w = heading(text, 5)
 		}
@@ -210,12 +213,18 @@ func who(t *Type, text string) string {
 		if m := rePerson.FindStringSubmatch(text); m != nil {
 			w = m[1]
 		}
-	case "Marks Memo", "Hall Ticket", "Lab Report", "Prescription", "Discharge Summary", "Aadhaar Card", "PAN Card", "Travel Ticket", "Form 16", "Exam Application":
+	case "Aadhaar Card", "PAN Card", "Driving Licence", "Voter ID", "Passport":
+		if m := reNameIs.FindStringSubmatch(text); m != nil {
+			w = m[1]
+		} else {
+			w = cardName(text)
+		}
+	case "Marks Memo", "Hall Ticket", "Lab Report", "Prescription", "Discharge Summary", "Travel Ticket", "Form 16", "Exam Application":
 		if m := reNameIs.FindStringSubmatch(text); m != nil {
 			w = m[1]
 		}
 	}
-	if t.Folder == "Finance/Bills" || t.Folder == "Finance/Bank Statements" || t.Folder == "Finance/Credit Cards" || t.Folder == "Finance/Insurance" || t.Label == "Loan" {
+	if t.Group == "Finance/Bills" || t.Group == "Finance/Bank Statements" || t.Group == "Finance/Credit Cards" || t.Group == "Finance/Insurance" || t.Label == "Loan" {
 		return w // already a proper short name
 	}
 	return tidyName(reTail.ReplaceAllString(w, ""))
@@ -309,7 +318,7 @@ func TitleWithDate(title, date string) string {
 	if t := reOnDate.ReplaceAllString(title, ""); len(t) > 5 {
 		title = t
 	}
-	return title + " - " + date
+	return title + " " + date
 }
 
 var reserved = regexp.MustCompile(`(?i)^(con|prn|aux|nul|com[0-9]|lpt[0-9])(\..*)?$`)
@@ -331,18 +340,4 @@ func SafeName(s string) string {
 		s += "_"
 	}
 	return s
-}
-
-// SafeFolder cleans a folder path such as "Finance/Bills" and removes anything that climbs out of the library.
-func SafeFolder(s string) string {
-	var out []string
-	for _, p := range strings.FieldsFunc(s, func(r rune) bool { return r == '/' || r == '\\' }) {
-		if p = SafeName(p); p != "" {
-			out = append(out, p)
-		}
-	}
-	if len(out) > 6 {
-		out = out[:6]
-	}
-	return strings.Join(out, "/")
 }

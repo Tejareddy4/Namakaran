@@ -33,10 +33,47 @@ func TestNames(t *testing.T) {
 	if s := SafeName("a/b:c*?. "); s != "a b c" {
 		t.Error(s)
 	}
-	if s := SafeFolder(`../../x\..\y`); s != "x/y" {
-		t.Error(s)
-	}
 	if s := HideNumbers("Aadhaar 1234 5678 9012 Ravi 2026-12-04"); s != "Aadhaar Ravi 2026-12-04" {
 		t.Error(s)
+	}
+}
+
+func TestCheck(t *testing.T) {
+	for n, want := range map[string]Need{
+		"aadhar 1": Read, "Aadhaar2": Read, "Other 3": Read, "New folder scan": Read, "New folder (2)": Read, "aadhar copy copy": Read, "aadhar - Copy - Copy (2)": Read, "IMG_20260512_101112": Read, "WhatsApp Image 2026-05-12 at 10.11.12 AM": Read,
+		"Screenshot 2026-05-12 101112": Read, "Copy of scan0001": Read, "3f2a9c71d0b84e55": Read, "20260512_101112": Read, "VID-20260512-WA0004": Read, "electricity bill": Read,
+		"Rent agreement Khammam - Copy": Clean, "Copy of Rent agreement Khammam": Clean, "Trip to Goa (2)": Clean, "Trip to Goa copy copy copy": Clean,
+		"Chapter 3": Good, "Semester 4": Good, "Teja Reddy Aadhaar Card": Good, "Sunset over ocean 2026-05-12": Good, "Kaveri Stores Invoice 2026-12-04": Good, "Report on photocopy": Good, "Budget (2019)": Good,
+	} {
+		if got := Check(n); got != want {
+			t.Errorf("Check(%q) = %d, want %d", n, got, want)
+		}
+	}
+}
+
+func TestDocName(t *testing.T) {
+	for _, c := range [][3]string{
+		{"aadhar 1", "Government of India\nRavi Kumar Sample\nDOB: 14/02/1995\nMALE\n0000 1111 2222", "Ravi Kumar Sample Aadhaar Card"},
+		{"IMG_1", "INCOME TAX DEPARTMENT\nPermanent Account Number Card\nAAAPZ0000Z\nName\nRAVI KUMAR SAMPLE\nFather's Name\nSURESH SAMPLE\nDate of Birth\n14/02/1995\nGOVT. OF INDIA", "Ravi Kumar Sample PAN Card"},
+		{"IMG_2", "INCOME TAX DEPARTMENT GOVT. OF INDIA\nRAVI KUMAR SAMPLE\nSURESH SAMPLE\n14/02/1995\nPermanent Account Number\nAAAPZ0000Z", "Ravi Kumar Sample PAN Card"},
+		{"scan", "KAVERI ELECTRONICS\nMain Road, Khammam\nTAX INVOICE\nInvoice No: KE-0091\nInvoice Date: 04/12/2026\nBill To: Ravi Kumar", "Kaveri Electronics Invoice 2026-12-04"},
+		{"Screenshot", "Payment successful\nRs 1,250\nPaid to Sri Sai Medicals\n12 December 2026, 6:42 PM", "Sri Sai Medicals Receipt 2026-12-12"},
+	} {
+		if r := Document(c[0], c[1]); DocName(r) != c[2] || r.Score < 72 {
+			t.Errorf("%q gave %q (score %d), want %q", c[0], DocName(r), r.Score, c[2])
+		}
+	}
+}
+
+func TestCaptionName(t *testing.T) {
+	for c, want := range map[string]string{
+		"A round cake with pink and blue flowers, decorated with fondant.":    "Round cake with pink and blue flowers",
+		"A bride in a white dress walks through a stone bridge over water.":   "Bride in white dress walks",
+		"This is a black laptop computer with a screen displaying a webpage.": "Black laptop computer with screen displaying webpage",
+		"Sunset over ocean": "Sunset over ocean", "Cows resting on a grassy hill": "Cows resting on grassy hill", "An image of a dog": "Dog", "Image": "", "": "", "The": "",
+	} {
+		if got := CaptionName(c); got != want {
+			t.Errorf("%q gave %q, want %q", c, got, want)
+		}
 	}
 }

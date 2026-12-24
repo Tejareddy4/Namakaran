@@ -1,13 +1,22 @@
 package engine
 
 import (
+	"bytes"
+	"context"
+	"database/sql"
+	"errors"
 	"fmt"
+	"image"
+	"image/jpeg"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
 	"time"
 
 	"beeruva/internal/extract"
+	"beeruva/internal/sys"
 )
 
 func TestMain(m *testing.M) {
@@ -18,216 +27,327 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func setup(t *testing.T, files map[string]string) (*Engine, string, string) {
+const invoice = "Tax Invoice\nSold By: Kaveri Stores\nInvoice No: 12\nInvoice Date: 04/12/2026\n"
+const aadhaar = "Government of India\nRavi Kumar Sample\nDOB: 14/02/1995\nMALE\n0000 1111 2222"
+
+var pic = func() []byte {
+	var b bytes.Buffer
+	jpeg.Encode(&b, image.NewGray(image.Rect(0, 0, 40, 30)), nil)
+	return b.Bytes()
+}()
+
+// setup makes a folder with files. Pictures "contain" their own bytes: words after "text:" can be read, words after
+// "shows:" are what the pretend AI sees.
+func setup(t *testing.T, auto bool, files map[string]string) (*Engine, string) {
 	t.Helper()
 	base := t.TempDir()
-	in, lib := filepath.Join(base, "in"), filepath.Join(base, "lib")
+	in := filepath.Join(base, "in")
 	os.MkdirAll(in, 0o755)
-	old := time.Now().Add(-time.Hour)
-	for n, body := range files {
+	at := time.Now().Add(-time.Hour)
+	var names []string
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
 		p := filepath.Join(in, n)
 		os.MkdirAll(filepath.Dir(p), 0o755)
-		os.WriteFile(p, []byte(body), 0o644)
-		old = old.Add(time.Second)
-		os.Chtimes(p, old, old)
+		os.WriteFile(p, []byte(files[n]), 0o644)
+		at = at.Add(time.Second)
+		os.Chtimes(p, at, at)
 	}
 	e, err := Open(filepath.Join(base, "data"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close)
-	e.Set("library", lib)
-	if err := e.AddFolder(in); err != nil {
-		t.Fatal(err)
+	e.force.Store(true)
+	e.ready = func() bool { return true }
+	e.look = func(p, kind string) (string, []byte, error) {
+		b, err := os.ReadFile(p)
+		if err != nil || bytes.HasPrefix(b, []byte("broken")) {
+			return "", nil, errors.New("broken")
+		}
+		text, ok := strings.CutPrefix(string(b), "text:")
+		if !ok {
+			text = ""
+		}
+		return text, pic, nil
 	}
-	e.runScan(true)
-	return e, in, lib
+	e.see = func(context.Context, []byte) (string, error) {
+		id, _ := e.showing()
+		p, _ := e.Path(id)
+		b, _ := os.ReadFile(p)
+		return strings.TrimPrefix(string(b), "shows:"), nil
+	}
+	e.title = func(context.Context, string, string) (string, error) { return "Borewell repair request", nil }
+	e.recycle = os.Remove
+	// Straight into the index: Go's temporary folder is one that Beeruva refuses to touch.
+	e.DB.Exec(`INSERT INTO folders(path,key,deep,auto) VALUES(?,?,1,?)`, in, sys.PathKey(in), auto)
+	e.round(true)
+	return e, in
 }
 
-func ids(e *Engine) (out []int64) {
-	for _, s := range e.Suggestions(false) {
-		out = append(out, s.ID)
-	}
-	return
+func (e *Engine) showing() (int64, string) {
+	e.prog.Lock()
+	defer e.prog.Unlock()
+	return e.prog.ID, e.prog.File
 }
 
-func snapshot(dir string) map[string]string {
-	m := map[string]string{}
+func names(dir string) string {
+	var out []string
 	filepath.Walk(dir, func(p string, i os.FileInfo, err error) error {
 		if err == nil && !i.IsDir() {
-			b, _ := os.ReadFile(p)
 			rel, _ := filepath.Rel(dir, p)
-			m[rel] = fmt.Sprint(i.ModTime().UnixNano(), string(b))
+			out = append(out, filepath.ToSlash(rel))
 		}
 		return nil
 	})
-	return m
+	sort.Strings(out)
+	return strings.Join(out, "|")
 }
 
-const invoice = "Tax Invoice\nSold By: Kaveri Stores\nInvoice No: 12\nInvoice Date: 04/12/2026\n"
+func snapshot(dir string) string {
+	s := ""
+	for _, n := range strings.Split(names(dir), "|") {
+		b, _ := os.ReadFile(filepath.Join(dir, n))
+		st, _ := os.Stat(filepath.Join(dir, n))
+		s += fmt.Sprintln(n, st.ModTime().UnixNano(), string(b))
+	}
+	return s
+}
 
-func TestMoveThenUndoRestoresEverything(t *testing.T) {
-	e, in, lib := setup(t, map[string]string{"download.txt": invoice, "download (1).txt": invoice, "doc.txt": invoice + "second", "x.zip": "zip", "todo.txt": "todo\n- call the electrician"})
-	before := snapshot(in)
-	out, err := e.Apply(ids(e))
-	if err != nil || out.Done != 5 || len(out.Failed) != 0 {
-		t.Fatalf("%+v %v", out, err)
+func want(t *testing.T, dir string, list ...string) {
+	t.Helper()
+	sort.Strings(list)
+	if got := names(dir); got != strings.Join(list, "|") {
+		t.Fatalf("got\n  %s\nwant\n  %s", strings.ReplaceAll(got, "|", "\n  "), strings.Join(list, "\n  "))
 	}
-	if n := len(snapshot(in)); n != 0 {
-		t.Fatalf("%d files left behind", n)
-	}
-	got := snapshot(lib)
-	for _, want := range []string{"Finance/Invoices/Invoice - Kaveri Stores - 2026-12-04.txt", "Finance/Invoices/Invoice - Kaveri Stores - 2026-12-04 (2).txt"} {
-		if _, ok := got[filepath.FromSlash(want)]; !ok {
-			t.Errorf("missing %s in %v", want, keys(got))
+}
+
+func moves(e *Engine) (out []int64) {
+	for _, p := range e.History(0) {
+		if p.State == "done" {
+			out = append(out, p.ID)
 		}
-	}
-	back, err := e.Undo(out.Batch)
-	if err != nil || back.Done != 5 {
-		t.Fatalf("%+v %v", back, err)
-	}
-	if after := snapshot(in); fmt.Sprint(after) != fmt.Sprint(before) {
-		t.Fatalf("not the same:\n%v\n%v", keys(before), keys(after))
-	}
-	if n, _ := os.ReadDir(lib); len(n) != 0 {
-		t.Errorf("empty folders left in the library: %v", n)
-	}
-	if _, err := e.Undo(out.Batch); err == nil {
-		t.Error("the same undo ran twice")
-	}
-}
-
-func keys(m map[string]string) (k []string) {
-	for s := range m {
-		k = append(k, s)
 	}
 	return
 }
 
-func TestChangedOrMissingFilesAreNotMoved(t *testing.T) {
-	e, in, _ := setup(t, map[string]string{"download.txt": invoice, "doc.txt": invoice + "b", "scan.txt": invoice + "c"})
-	list := ids(e)
-	os.WriteFile(filepath.Join(in, "download.txt"), []byte("edited after the scan"), 0o644)
-	os.Remove(filepath.Join(in, "doc.txt"))
-	out, _ := e.Apply(list)
-	if out.Done != 1 || len(out.Failed) != 2 {
+var messy = map[string]string{
+	"aadhar 1.jpg": "text:" + aadhaar, "aadhar 2.jpg": "text:" + strings.Replace(aadhaar, "Ravi Kumar", "Lakshmi Devi", 1),
+	"aadhar 1 - Copy.jpg": "text:" + aadhaar, "aadhar 1 - Copy - Copy.jpg": "text:" + aadhaar,
+	"download (3).txt": invoice, "IMG_20260512_101112.jpg": "shows:A brown cow rests on a grassy hill.", "sub/VID-20260601-WA0001.mp4": "shows:Children playing cricket",
+	"scan0001.txt": "Respected sir, please repair the borewell in our village as soon as possible", "Trip to Goa - Copy.jpg": "shows:Beach", "Teja Resume 2026.txt": "Career objective", "photo.zip": "zip",
+}
+
+func TestAutomaticRenamingThenUndo(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, messy)
+	want(t, in, "Ravi Kumar Sample Aadhaar Card.jpg", "Ravi Kumar Sample Aadhaar Card (2).jpg", "Ravi Kumar Sample Aadhaar Card (3).jpg", "Lakshmi Devi Sample Aadhaar Card.jpg",
+		"Kaveri Stores Invoice 2026-12-04.txt", "Brown cow rests on grassy hill 2026-05-12.jpg", "sub/Children playing cricket 2026-06-01.mp4",
+		"Borewell repair request.txt", "Trip to Goa.jpg", "Teja Resume 2026.txt", "photo.zip")
+	if s := e.Status(); s.Renamed != 9 || s.Left != 0 || s.Check != 0 || s.Copies != 2 {
+		t.Errorf("%+v", s)
+	}
+	before := names(in)
+	e.round(true) // a second look must not change a thing
+	if names(in) != before {
+		t.Fatalf("renamed again: %s", names(in))
+	}
+	if out := e.Undo(moves(e)); out.Done != 9 || len(out.Failed) != 0 {
 		t.Fatalf("%+v", out)
 	}
-	if b, _ := os.ReadFile(filepath.Join(in, "download.txt")); string(b) != "edited after the scan" {
-		t.Error("the edited file was touched")
+	var old []string
+	for n := range messy {
+		old = append(old, n)
+	}
+	want(t, in, old...)
+	e.round(true) // undone means: leave it alone
+	want(t, in, old...)
+}
+
+func TestNothingIsRenamedWithoutApproval(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, false, messy)
+	before := snapshot(in)
+	list := e.List("check")
+	if len(list) != 9 || len(moves(e)) != 0 {
+		t.Fatalf("%d suggestions, %d renames", len(list), len(moves(e)))
+	}
+	e.Keep([]int64{list[0].ID}, true)
+	var w []Want
+	for _, i := range list[1:] {
+		w = append(w, Want{ID: i.ID})
+	}
+	if snapshot(in) != before {
+		t.Fatal("a file changed before anything was approved")
+	}
+	if out := e.Rename(w); out.Done != 8 || len(out.Failed) != 0 {
+		t.Fatalf("%+v", out)
+	}
+	if out := e.Undo(moves(e)); out.Done != 8 || snapshot(in) != before {
+		t.Fatalf("undo did not restore everything: %+v", out)
 	}
 }
 
-func TestNothingIsOverwritten(t *testing.T) {
-	e, in, lib := setup(t, map[string]string{"download.txt": invoice})
-	dst := filepath.Join(lib, "Finance", "Invoices", "Invoice - Kaveri Stores - 2026-12-04.txt")
-	os.MkdirAll(filepath.Dir(dst), 0o755)
-	os.WriteFile(dst, []byte("precious"), 0o644)
-	out, _ := e.Apply(ids(e))
-	if b, _ := os.ReadFile(dst); string(b) != "precious" || out.Done != 1 {
+func TestChangedMissingAndLockedOutNamesAreSafe(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, false, map[string]string{"download.txt": invoice, "doc.txt": invoice + "b", "Kaveri Stores Invoice 2026-12-04.txt": "precious"})
+	os.WriteFile(filepath.Join(in, "download.txt"), []byte("edited after the scan"), 0o644)
+	var w []Want
+	for _, i := range e.List("check") {
+		w = append(w, Want{ID: i.ID})
+	}
+	out := e.Rename(w)
+	if out.Done != 1 || len(out.Failed) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	want(t, in, "download.txt", "Kaveri Stores Invoice 2026-12-04.txt", "Kaveri Stores Invoice 2026-12-04 (2).txt")
+	if b, _ := os.ReadFile(filepath.Join(in, "Kaveri Stores Invoice 2026-12-04.txt")); string(b) != "precious" {
 		t.Fatal("an existing file was overwritten")
 	}
-	os.WriteFile(filepath.Join(in, "download.txt"), []byte("new download"), 0o644)
-	e.Undo(out.Batch)
-	if b, _ := os.ReadFile(filepath.Join(in, "download.txt")); string(b) != "new download" {
-		t.Fatal("undo overwrote a newer file")
-	}
-	if b, _ := os.ReadFile(filepath.Join(in, "download (2).txt")); string(b) != invoice {
-		t.Fatal("undo lost the file")
-	}
-	if moveFile(dst, filepath.Join(in, "download.txt")) == nil {
-		t.Fatal("moveFile replaced a file")
-	}
+	os.WriteFile(filepath.Join(in, "doc.txt"), []byte("newer"), 0o644) // the old name is taken again
+	e.Undo(moves(e))
+	want(t, in, "download.txt", "Kaveri Stores Invoice 2026-12-04.txt", "doc.txt", "doc (2).txt")
 }
 
-func TestEditCannotLeaveTheLibraryOrChangeType(t *testing.T) {
-	e, _, lib := setup(t, map[string]string{"download.txt": invoice})
-	id := ids(e)[0]
-	s, err := e.Edit(id, `..\..\Windows/../Bills`, `..\evil:name?.exe`)
-	if err != nil || s.Folder != "Windows/Bills" || filepath.Ext(s.Name) != ".txt" {
-		t.Fatalf("%+v %v", s, err)
+func TestTypedNamesStayInTheFolderAndKeepTheirType(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, false, map[string]string{"scan.jpg": "broken"})
+	i := e.List("check")[0]
+	if i.State != "stuck" || i.Why == "" {
+		t.Fatalf("%+v", i)
 	}
-	if out, _ := e.Apply([]int64{id}); out.Done != 1 {
+	if out := e.Rename([]Want{{i.ID, `..\..\evil:name?.exe`}}); out.Done != 1 {
 		t.Fatalf("%+v", out)
 	}
-	if n := len(snapshot(lib)); n != 1 {
-		t.Fatalf("file is not in the library: %d", n)
+	want(t, in, "evil name .exe.jpg")
+	if out := e.Rename([]Want{{i.ID, "Amma birthday.jpg"}}); out.Done != 1 {
+		t.Fatalf("%+v", out)
 	}
-	if _, err := e.Edit(999, "a", "b"); err == nil {
-		t.Error("edit of an unknown file worked")
-	}
+	want(t, in, "Amma birthday.jpg")
 }
 
-func TestCrashDuringMoveCanBeUndone(t *testing.T) {
-	e, in, lib := setup(t, map[string]string{"a.txt": "one", "b.txt": "two"})
-	os.MkdirAll(lib, 0o755)
-	// The state a power cut would leave: both moves written down, only the first one done.
-	e.DB.Exec(`INSERT INTO batches(id,at) VALUES(7,1)`)
-	for _, n := range []string{"a.txt", "b.txt"} {
-		e.DB.Exec(`INSERT INTO moves(batch,src,dst,state) VALUES(7,?,?,'planned')`, filepath.Join(in, n), filepath.Join(lib, n))
+func TestWaitsForTheAIAndForPause(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, map[string]string{"a1.txt": invoice})
+	e.ready = func() bool { return false }
+	os.WriteFile(filepath.Join(in, "IMG_1.jpg"), []byte("shows:Red car"), 0o644)
+	os.WriteFile(filepath.Join(in, "IMG_2.jpg"), []byte("text:"+aadhaar), 0o644)
+	e.round(true)
+	want(t, in, "Kaveri Stores Invoice 2026-12-04.txt", "IMG_1.jpg", "Ravi Kumar Sample Aadhaar Card.jpg") // rules work without the AI
+	if s := e.Status(); s.Hold != "ai" || s.Left != 1 {
+		t.Fatalf("%+v", s)
 	}
-	os.Rename(filepath.Join(in, "a.txt"), filepath.Join(lib, "a.txt"))
+	e.ready = func() bool { return true }
+	e.paused.Store(true)
+	e.force.Store(true)
+	e.round(false)
+	want(t, in, "Kaveri Stores Invoice 2026-12-04.txt", "IMG_1.jpg", "Ravi Kumar Sample Aadhaar Card.jpg")
+	e.paused.Store(false)
+	e.force.Store(true)
+	e.round(false)
+	want(t, in, "Kaveri Stores Invoice 2026-12-04.txt", "Red car.jpg", "Ravi Kumar Sample Aadhaar Card.jpg")
+}
+
+func TestOneBadFileDoesNotBlockTheRest(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, nil)
+	e.see = func(context.Context, []byte) (string, error) {
+		if _, f := e.showing(); f == "IMG_2.jpg" {
+			return "", errors.New("bad picture")
+		}
+		return "Red car", nil
+	}
+	for i := 1; i < 4; i++ {
+		os.WriteFile(filepath.Join(in, fmt.Sprintf("IMG_%d.jpg", i)), []byte(fmt.Sprint("shows:", i)), 0o644)
+	}
+	e.force.Store(true)
+	e.round(true)
+	want(t, in, "IMG_2.jpg", "Red car.jpg", "Red car (2).jpg")
+}
+
+func TestCrashDuringRenameCanBeUndone(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, false, map[string]string{"a.txt": "one", "b.txt": "two"})
+	e.DB.Exec(`INSERT INTO batches(id,at) VALUES(7,1)`) // the state a power cut would leave: written down, one done
+	for _, n := range []string{"a", "b"} {
+		e.DB.Exec(`INSERT INTO moves(batch,src,dst,state) VALUES(7,?,?,'planned')`, filepath.Join(in, n+".txt"), filepath.Join(in, n+" new.txt"))
+	}
+	os.Rename(filepath.Join(in, "a.txt"), filepath.Join(in, "a new.txt"))
 	e.recover()
-	out, err := e.Undo(7)
-	if err != nil || out.Done != 1 {
-		t.Fatalf("%+v %v", out, err)
+	if out := e.Undo(moves(e)); out.Done != 1 {
+		t.Fatalf("%+v", out)
 	}
-	if n := len(snapshot(in)); n != 2 {
-		t.Fatalf("%d files after undo", n)
-	}
+	want(t, in, "a.txt", "b.txt")
 }
 
 func TestLeavesProjectsProgramsAndDownloadsAlone(t *testing.T) {
-	e, _, _ := setup(t, map[string]string{"site/package.json": "{}", "site/notes.txt": invoice, "tool/run.exe": "x", "tool/lib.dll": "x", "film.mp4.crdownload": "x",
-		".hidden.txt": invoice, "~$open.docx": "x", "link.lnk": "x", "Papers/bill.txt": invoice})
-	if s := e.Suggestions(false); len(s) != 0 {
-		t.Fatalf("%+v", s)
-	}
-	if n := e.Status().Files; n != 1 {
-		t.Fatalf("%d files indexed, want only Papers/bill.txt", n)
-	}
-	e.SetDeep(e.Folders()[0].ID, true)
-	e.runScan(true)
-	if s := e.Suggestions(false); len(s) != 1 {
-		t.Fatalf("subfolders on: %+v", s)
+	t.Parallel()
+	e, _ := setup(t, true, map[string]string{"site/package.json": "{}", "site/img1.jpg": "shows:x", "web/index.html": "x", "web/1.png": "shows:x", "tool/run.exe": "x", "tool/lib.dll": "x", "tool/1.jpg": "shows:x",
+		"film.mp4.crdownload": "x", ".hidden.jpg": "x", "~$open.docx": "x", "data.csv": "x"})
+	if n := e.Status().Files; n != 0 {
+		t.Fatalf("%d files indexed", n)
 	}
 }
 
-func TestSearch(t *testing.T) {
-	e, _, _ := setup(t, map[string]string{"download.txt": invoice, "cv final.txt": "Career objective\nJava developer", "te.txt": "ఆధార్ కార్డు వివరాలు\nగ్రామం: ఇరవెండి", "letter.txt": "Respected sir, please repair the borewell"})
-	e.Apply(ids(e))
-	for q, want := range map[string]string{"kaveri": "Invoice - Kaveri Stores - 2026-12-04.txt", "bill from december": "Invoice - Kaveri Stores - 2026-12-04.txt", "resume": "cv final.txt",
-		"గ్రామం": "Aadhaar Card.txt", "ఇరవెం": "Aadhaar Card.txt", "borewell repair": "Application Letter.txt", "my aadhaar": "Aadhaar Card.txt", `"weird* (query`: ""} {
-		r := e.Search(q, "", 5)
-		if want == "" {
-			continue
+func TestOnlyTrueCopiesAreRecycled(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, map[string]string{"Trip.jpg": "shows:Same picture", "Trip - Copy.jpg": "shows:Same picture", "Trip - Copy (2).jpg": "shows:Same picture"})
+	l := e.List("copies")
+	if len(l) != 2 || filepath.Base(l[0].Of) != "Trip.jpg" {
+		t.Fatalf("%+v", l)
+	}
+	os.WriteFile(filepath.Join(in, l[0].Name), []byte("shows:Edited since"), 0o644)
+	if out := e.Recycle([]int64{l[0].ID, l[1].ID}); out.Done != 1 || len(out.Failed) != 1 {
+		t.Fatalf("%+v", out)
+	}
+	want(t, in, "Trip.jpg", l[0].Name)
+}
+
+func TestVersion1HistoryAndFoldersCarryOver(t *testing.T) {
+	dir := t.TempDir()
+	db, _ := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "index.db")))
+	for _, q := range []string{`CREATE TABLE folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, deep INTEGER NOT NULL DEFAULT 0)`, `CREATE TABLE files(id INTEGER PRIMARY KEY, loose INTEGER)`,
+		`CREATE TABLE batches(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0)`, `CREATE TABLE moves(id INTEGER PRIMARY KEY, batch INTEGER NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '')`,
+		`INSERT INTO folders(path,key) VALUES('C:\x','c:\x')`, `INSERT INTO batches(id,at) VALUES(1,5)`} {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
 		}
-		if len(r) == 0 || r[0].Name != want {
-			t.Errorf("%q gave %+v, want %s", q, r, want)
+	}
+	os.MkdirAll(filepath.Join(dir, "lib"), 0o755)
+	os.WriteFile(filepath.Join(dir, "lib", "new.txt"), []byte("x"), 0o644)
+	db.Exec(`INSERT INTO moves(batch,src,dst,state) VALUES(1,?,?,'done')`, filepath.Join(dir, "old.txt"), filepath.Join(dir, "lib", "new.txt"))
+	db.Close()
+	for i := 0; i < 2; i++ { // opening twice must not start over
+		e, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	if r := e.Search("", "Finance", 5); len(r) != 1 {
-		t.Errorf("folder listing: %+v", r)
-	}
-}
-
-func TestSkipAndEditSurviveARescan(t *testing.T) {
-	e, _, _ := setup(t, map[string]string{"download.txt": invoice, "doc.txt": invoice + "b"})
-	l := ids(e)
-	e.Skip(l[:1], true)
-	e.Edit(l[1], "Shop", "Kaveri bill")
-	e.runScan(true)
-	s := e.Suggestions(false)
-	if len(s) != 1 || s[0].Folder != "Shop" || s[0].Name != "Kaveri bill.txt" {
-		t.Fatalf("%+v", s)
+		if f := e.Folders(); len(f) != 1 || f[0].Auto {
+			t.Fatalf("an old folder must not start renaming by itself: %+v", f)
+		}
+		if i == 1 {
+			if out := e.Undo(moves(e)); out.Done != 1 {
+				t.Fatalf("%+v", out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "old.txt")); err != nil {
+				t.Fatal("the version 1 move was not undone")
+			}
+		}
+		e.Close()
 	}
 }
 
-func TestOwnRuleWins(t *testing.T) {
-	e, _, _ := setup(t, map[string]string{"download.txt": invoice})
-	e.Set("rules", "kaveri stores = Shop/Kaveri\nbroken line\n = \n")
-	e.runScan(true)
-	if s := e.Suggestions(false); s[0].Folder != "Shop/Kaveri" {
-		t.Fatalf("%+v", s)
+// The original must stay the original after its copy was renamed after it, or Recycle would remove the wrong one.
+func TestOriginalStaysTheOriginal(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, map[string]string{"document (3).txt": invoice, "Kaveri bill for Dad.txt": invoice})
+	want(t, in, "Kaveri bill for Dad.txt", "Kaveri bill for Dad (2).txt")
+	e.round(true)
+	l := e.List("copies")
+	if len(l) != 1 || l[0].Name != "Kaveri bill for Dad (2).txt" {
+		t.Fatalf("%+v", l)
 	}
 }

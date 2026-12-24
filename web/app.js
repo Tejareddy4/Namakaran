@@ -1,13 +1,11 @@
 'use strict';
 const $ = s => document.querySelector(s);
-const main = $('#main'), info = $('#info'), bar = $('#bar');
+const main = $('#main');
 
-// Screen state
-let view = 'ready';        // ready, check, copies, kept, files, history or settings
-let folder = '', query = ''; // what the Files view shows
-let status = {}, list = [], shelves = [], found = [];
-let chosen = 0, dirty = false, seen = -1;
-const picked = new Map(), shut = new Set(), full = new Set();
+let view = 'renamed'; // renamed, check, copies, folders or settings
+let status = {};
+let seen = '';        // the counts the current list was drawn with
+let offline = false;
 
 // h builds an element: h('p', { class: 'x', onclick: fn }, 'text', child)
 function h(tag, props, ...kids) {
@@ -15,459 +13,418 @@ function h(tag, props, ...kids) {
   for (const [k, v] of Object.entries(props || {})) {
     if (v === false || v == null) continue;
     if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
-    else if (k === 'value' || k === 'checked' || k === 'indeterminate') e[k] = v;
+    else if (k === 'value' || k === 'checked' || k === 'max') e[k] = v;
     else e.setAttribute(k, v === true ? '' : v);
   }
   e.append(...kids.flat().filter(x => x != null && x !== false && x !== ''));
   return e;
 }
 const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter(Boolean));
-const soft = t => t.replaceAll('/', '/\u200b'); // lets long folder names wrap at the slashes
-const files = n => n === 1 ? '1 file' : n.toLocaleString('en-IN') + ' files';
+const num = n => n.toLocaleString('en-IN');
+const files = n => n === 1 ? '1 file' : num(n) + ' files';
 const btn = (name, ic, fn, props) => h('button', { type: 'button', class: 'btn', onclick: fn, ...props }, ic && icon(ic), name);
+const tool = (name, ic, fn, cls) => h('button', { type: 'button', class: 'tool ' + (cls || ''), 'aria-label': name, title: name, onclick: fn }, icon(ic));
 
-async function get(u) { return done(await fetch('/api/' + u)); }
+async function get(u) { return read(await fetch('/api/' + u)); }
 async function post(u, body) {
-  return done(await fetch('/api/' + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
+  return read(await fetch('/api/' + u, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) }));
 }
-async function done(r) {
+async function read(r) {
   if (r.status === 403) throw new Error('This window has expired. Open Beeruva again from its icon.');
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || 'Something went wrong. Try again.');
   return j;
 }
-const guard = fn => async (...a) => { try { return await fn(...a); } catch (e) { toast(e.message); } };
+const guard = fn => async (...a) => {
+  try { return await fn(...a); } catch (e) { toast(e instanceof TypeError ? 'Beeruva is not running. Open it again from its icon.' : e.message); }
+};
 
 let toastTimer;
 function toast(text, name, fn) {
   const t = $('#toast'), hide = () => { t.hidden = true; };
-  put(t, h('span', {}, text), name && btn(name, 'undo', () => { hide(); fn(); }), h('button', { class: 'tool', 'aria-label': 'Close message', onclick: hide }, icon('close')));
+  put(t, h('span', {}, text), name && btn(name, 'undo', () => { hide(); fn(); }), tool('Close message', 'close', hide));
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hide, name ? 15000 : 7000);
 }
 function size(b) {
-  if (b < 1024) return b + ' bytes';
+  if (b < 1e3) return b + ' bytes';
   const u = ['KB', 'MB', 'GB'];
   let i = -1;
-  do { b /= 1024; i++; } while (b >= 1024 && i < 2);
+  do { b /= 1e3; i++; } while (b >= 1e3 && i < 2);
   return b.toFixed(b < 10 ? 1 : 0) + ' ' + u[i];
 }
-const day = t => new Date(t * 1000).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+function when(t) {
+  const d = new Date(t * 1000), days = Math.round((new Date().setHours(0, 0, 0, 0) - new Date(d).setHours(0, 0, 0, 0)) / 864e5);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday' : d.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric' });
+  return day + ', ' + d.toLocaleTimeString('en-IN', { hour: 'numeric', minute: '2-digit' });
+}
+function left(s) {
+  if (s < 60) return 'less than a minute left';
+  if (s < 3600) return `about ${Math.round(s / 60)} min left`;
+  return `about ${(s / 3600).toFixed(s < 36000 ? 1 : 0)} hours left`;
+}
 const base = p => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const split = n => { const i = n.lastIndexOf('.'); return i > 0 ? [n.slice(0, i), n.slice(i)] : [n, '']; };
+const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
-/* ---------- sidebar and toolbar ---------- */
-const TITLES = { ready: 'Ready to move', check: 'Needs a look', copies: 'Copies', kept: 'Left in place', files: 'All files', history: 'History', settings: 'Settings' };
-
-function item(id, ic, name, n, at) {
-  const on = view === id && (id !== 'files' || folder.split('/')[0] === (at || ''));
-  return h('button', { class: 'item', type: 'button', 'aria-current': on && 'page', onclick: () => go(id, at) }, icon(ic), h('span', { class: 't' }, name), n > 0 && h('span', { class: 'n' }, n.toLocaleString('en-IN')));
-}
+/* ---------- menu ---------- */
+const MENU = [
+  ['renamed', 'ready', 'Renamed', s => s.renamed],
+  ['check', 'check', 'To check', s => s.check],
+  ['copies', 'copies', 'Copies', s => s.copies],
+  ['folders', 'folder', 'Folders', s => s.folders],
+  ['settings', 'settings', 'Settings', () => 0],
+];
 function nav() {
-  const s = status, tops = new Map();
-  for (const x of shelves) { const k = x.folder.split('/')[0]; tops.set(k, (tops.get(k) || 0) + x.files); }
-  const focus = document.activeElement?.closest?.('#nav') ? [...$('#nav').querySelectorAll('button')].indexOf(document.activeElement) : -1;
-  put($('#nav'),
-    h('h3', {}, 'To tidy'),
-    item('ready', 'ready', TITLES.ready, s.ready), item('check', 'check', TITLES.check, s.check), item('copies', 'copies', TITLES.copies, s.copies),
-    s.kept > 0 && item('kept', 'kept', TITLES.kept, s.kept),
-    h('h3', {}, 'Beeruva'),
-    item('files', 'files', TITLES.files, s.files, ''), item('history', 'history', TITLES.history), item('settings', 'settings', TITLES.settings),
-    tops.size > 0 && h('h3', {}, 'Your folders'), ...[...tops].map(([k, n]) => item('files', 'folder', k, n, k)));
-  if (focus >= 0) $('#nav').querySelectorAll('button')[focus]?.focus();
-}
-function head(title, sub) { $('#title').textContent = title; $('#sub').dataset.idle = sub || ''; busy(); }
-function busy() {
-  const p = $('#prog'), on = !!status.busy;
-  p.hidden = !on;
-  if (on && status.total) { p.max = status.total; p.value = status.done; } else p.removeAttribute('value');
-  const t = !on ? $('#sub').dataset.idle || '' : (status.phase || 'Working') + (status.total ? `, ${status.done} of ${status.total}` : status.done ? `, ${status.done} so far` : '');
-  if ($('#sub').textContent !== t) $('#sub').textContent = t;
-  $('#scan').disabled = on || !status.folders;
-}
-function side(open) { $('#side').classList.toggle('open', open); $('#veil').hidden = !open; }
-function go(v, at) {
-  view = v; folder = at || ''; dirty = false; close();
-  if (v !== 'files' || at !== undefined) { query = ''; $('#q').value = ''; }
-  $('#toast').hidden = true;
-  side(false); nav(); render(); main.scrollTop = 0;
-}
-const render = guard(async () => {
-  if (view !== 'settings' && !status.folders) return welcome();
-  await ({ ready: tidy, check: tidy, copies: tidy, kept, files: find, history: past, settings })[view]();
-});
-async function refresh() {
-  [status, shelves] = await Promise.all([get('status'), get('shelves')]);
-  seen = status.last; nav(); busy(); await render();
-}
-
-/* ---------- details panel ---------- */
-function close() {
-  chosen = 0; dirty = false; info.hidden = true; put(info);
-  main.querySelectorAll('.row.on').forEach(r => { r.classList.remove('on'); r.lastElementChild.removeAttribute('aria-current'); });
-}
-function pick(id, draw) {
-  main.querySelectorAll('.row').forEach(r => {
-    const on = +r.dataset.id === id;
-    r.classList.toggle('on', on);
-    if (on) r.querySelector('button').setAttribute('aria-current', 'true'); else r.querySelector('button').removeAttribute('aria-current');
-  });
-  chosen = id; dirty = false; info.hidden = false; info.scrollTop = 0;
-  draw();
-}
-const act = (ic, name, text, fn) => h('button', { class: 'act', type: 'button', onclick: fn }, icon(ic), h('span', { class: 'what' }, h('b', {}, name), h('span', {}, text)));
-const fact = (k, v) => v && h('div', {}, h('dt', {}, k), h('dd', {}, v));
-const openFile = id => guard(() => post('file/open', { id }))();
-const reveal = id => guard(() => post('file/reveal', { id }))();
-const panelHead = (ic, name) => h('header', {}, h('span', { class: 'kind' }, icon(ic)), h('h3', {}, name), h('button', { class: 'tool', type: 'button', 'aria-label': 'Close details', onclick: close }, icon('close')));
-
-/* ---------- tidy ---------- */
-const partOf = s => s.kind !== 'sort' ? 'copies' : s.score >= 70 || s.edited ? 'ready' : 'check';
-const ticked = s => picked.has(s.id) ? picked.get(s.id) : s.edited || s.score >= 70;
-const rowsNow = () => list.filter(s => partOf(s) === view);
-
-async function tidy() {
-  list = await get('suggestions');
-  drawTidy();
-}
-function drawTidy() {
-  const rows = rowsNow(), groups = new Map();
-  head(TITLES[view], rows.length ? files(rows.length) : '');
-  if (!rows.length) { bar.hidden = true; close(); return nothing(); }
-  for (const s of rows) {
-    const k = view === 'copies' ? (s.kind === 'copy' ? 'Exact copies' : 'Look-alike photos') : s.folder;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push(s);
+  const box = $('#nav');
+  if (!box.children.length) {
+    put(box, MENU.map(([id, ic, name]) => h('button', { type: 'button', 'data-view': id, onclick: () => go(id) }, icon(ic), h('span', {}, name), h('b', {}))));
   }
-  const hint = {
-    ready: 'Beeruva is confident about these. Select a file to see why, or to change its name or folder.',
-    check: 'Beeruva could not tell what these are. Select one and give it a folder, and it joins Ready to move.',
-    copies: 'You already have these files somewhere else. Exact copies are ticked. Look-alike photos are not, so compare them first.',
-  };
-  const renamed = g => g.some(s => s.name !== s.old) ? 1 : 0;
-  put(main, h('p', { class: 'hint' }, hint[view]),
-    status.aiError && h('p', { class: 'notice small' }, icon('warn'), status.aiError),
-    ...[...groups].sort((a, b) => renamed(b[1]) - renamed(a[1]) || a[0].localeCompare(b[0])).flatMap(([k, g]) => drawer(k, g)));
-  sync();
-  if (chosen) { const s = rows.find(x => x.id === chosen); if (s) pick(s.id, () => sortPanel(s)); else close(); }
+  MENU.forEach(([id, , , count], i) => {
+    const b = box.children[i], n = count(status) || 0;
+    if (id === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
+    b.classList.toggle('call', id === 'check' && n > 0);
+    b.lastChild.textContent = n ? num(n) : '';
+  });
 }
-function drawer(name, g) {
-  const key = view + name, closed = shut.has(key), rows = full.has(key) ? g : g.slice(0, 60);
-  const all = h('input', { type: 'checkbox', 'aria-label': `Tick every file in ${name}`, onchange: e => { for (const s of g) picked.set(s.id, e.target.checked); sync(); } });
-  all.group = g;
-  const body = h('ul', { hidden: closed }, ...rows.map(sortRow),
-    rows.length < g.length && h('li', { class: 'more' }, btn(`Show all ${g.length} files`, null, () => { full.add(key); drawTidy(); }, { class: 'btn plain' })));
-  const toggle = h('button', { type: 'button', 'aria-expanded': String(!closed), onclick: e => { const b = e.currentTarget, on = b.getAttribute('aria-expanded') === 'true'; b.setAttribute('aria-expanded', String(!on)); body.hidden = on; if (on) shut.add(key); else shut.delete(key); } },
-    icon('chevron', 'turn'), icon(view === 'copies' ? 'copies' : 'folder'), h('h3', {}, soft(name)), h('span', { class: 'n' }, files(g.length)));
-  return [h('div', { class: 'group' }, h('label', { class: 'box' }, all), toggle), body];
+async function go(v) {
+  view = v;
+  main.replaceChildren();
+  nav();
+  await render();
+  main.scrollTop = 0;
 }
-function sortRow(s) {
-  const same = s.name === s.old;
-  const under = view === 'copies' ? s.why : view === 'check' ? (s.edited ? 'Edited by you' : s.why) + (same ? '' : `. Currently ${s.old}`) : same ? 'Keeps its name' : `Currently ${s.old}`;
-  const tick = h('input', { type: 'checkbox', checked: ticked(s), 'aria-label': `Include ${s.old}`, onchange: e => { picked.set(s.id, e.target.checked); sync(); } });
-  tick.file = s;
-  return h('li', { class: 'row', 'data-id': s.id }, h('label', { class: 'box' }, tick),
-    h('button', { type: 'button', onclick: () => pick(s.id, () => sortPanel(s)), ondblclick: () => openFile(s.id) },
-      h('span', { class: 'kind' }, icon(s.type || 'file')), h('span', { class: 'what' }, h('b', {}, s.name), h('span', {}, under)),
-      s.edited ? h('span', { class: 'tag' }, 'Edited by you') : s.source === 'ai' && h('span', { class: 'tag' }, icon('ai'), 'Named by AI')));
-}
-// sync updates ticks and the bottom bar without redrawing the list
-function sync() {
-  const rows = rowsNow(), on = rows.filter(ticked);
-  main.querySelectorAll('.row input').forEach(i => { i.checked = ticked(i.file); });
-  main.querySelectorAll('.group input').forEach(i => { const n = i.group.filter(ticked).length; i.checked = n === i.group.length; i.indeterminate = n > 0 && n < i.group.length; });
-  const every = on.length === rows.length, copies = view === 'copies';
-  put(bar,
-    h('span', { role: 'status' }, `${on.length} of ${rows.length} ticked`),
-    btn(every ? 'Untick all' : 'Tick all', null, () => { for (const s of rows) picked.set(s.id, !every); sync(); }, { class: 'btn plain' }),
-    h('p', { class: 'say' }, copies ? 'They go to the _Duplicates folder. Nothing is deleted.' : `They go to ${base(status.library)}. You can undo this.`),
-    btn(on.length ? (copies ? `Set aside ${files(on.length)}` : `Move ${files(on.length)}`) : 'Tick files to move', copies ? 'copies' : 'move', () => apply(on.map(s => s.id)), { class: 'btn main', id: 'move', disabled: !on.length || !!status.busy }));
-  bar.hidden = false;
-}
-function sortPanel(s) {
-  const dot = s.name.lastIndexOf('.'), ext = dot > 0 ? s.name.slice(dot) : '', plain = dot > 0 ? s.name.slice(0, dot) : s.name;
-  const name = h('input', { value: plain, maxlength: 140, spellcheck: 'false' }), where = h('input', { value: s.folder === 'Unsorted' ? '' : s.folder, list: 'shelves', placeholder: 'For example, Finance/Bills', spellcheck: 'false' });
-  const save = h('div', { class: 'pair', hidden: true }, h('button', { class: 'btn main' }, 'Save changes'), btn('Cancel', null, () => sortPanel(s)));
-  const typed = () => { dirty = name.value !== plain || where.value !== (s.folder === 'Unsorted' ? '' : s.folder); save.hidden = !dirty; };
-  name.addEventListener('input', typed); where.addEventListener('input', typed);
-  dirty = false;
-  const edit = s.kind === 'sort' && h('form', { onsubmit: guard(async e => {
-    e.preventDefault();
-    const r = await post('edit', { id: s.id, name: name.value, folder: where.value });
-    dirty = false; picked.set(s.id, true);
-    [status, list] = await Promise.all([get('status'), get('suggestions')]);
-    const moved = view === 'check';
-    if (moved) chosen = 0;
-    nav(); drawTidy();
-    toast(moved ? `${r.name} is now in Ready to move.` : 'Changes saved.');
-  }) }, h('section', {},
-    h('label', { class: 'field' }, 'New name', h('span', { class: 'with' }, name, ext && h('span', {}, ext))),
-    h('label', { class: 'field' }, 'Goes to this folder', where), save));
-  put(info, panelHead(s.type || 'file', s.name), edit,
-    h('section', {}, h('h4', {}, s.edited ? 'Your choice' : partOf(s) === 'ready' ? 'Why Beeruva suggests this' : partOf(s) === 'check' ? 'Why it needs a look' : 'Why it is here'), h('p', { class: 'soft' }, s.edited ? 'You chose this name and folder.' : s.why + '.', s.source === 'ai' && !s.edited && ' The name was written by the local AI, so check it.')),
-    h('section', {}, h('h4', {}, 'Before you decide'),
-      act('open', 'Open file', 'Look inside. Nothing changes.', () => openFile(s.id)),
-      act('reveal', 'Show in folder', 'Opens File Explorer with this file selected.', () => reveal(s.id)),
-      act('kept', 'Leave it in place', 'Takes it off this list and does not move it.', () => leave(s))),
-    h('section', {}, h('dl', { class: 'facts' }, fact('Current name', s.old), fact('Current folder', s.in), fact('Size', size(s.size)))));
-}
-const leave = guard(async s => {
-  await post('skip', { ids: [s.id], on: true });
-  close(); await refresh();
-  toast(`${s.old} stays where it is.`, 'Undo', guard(async () => { await post('skip', { ids: [s.id], on: false }); await refresh(); }));
-});
-const apply = guard(async ids => {
-  const b = $('#move'), copies = view === 'copies';
-  b.disabled = true; b.lastChild.textContent = `Moving ${files(ids.length)}…`;
-  const r = await post('apply', { ids });
-  picked.clear(); close(); await refresh();
-  const did = copies ? `${files(r.done)} set aside.` : `${files(r.done)} moved to ${base(status.library)}.`;
-  toast(r.failed.length ? `${did} ${files(r.failed.length)} stayed in place. ${r.failed[0]}.` : did, r.done && 'Undo', () => undo(r.batch));
-});
-const undo = guard(async id => {
-  const r = await post('undo', { id });
-  await refresh();
-  toast(r.failed.length ? `${files(r.done)} put back. ${files(r.failed.length)} could not go back. ${r.failed[0]}.` : `${files(r.done)} put back with the old names.`);
-});
-const scan = guard(async () => { await post('scan'); status.busy = true; busy(); });
 
-function empty(ic, title, text, ...kids) { put(main, h('div', { class: 'empty' }, icon(ic), h('h3', {}, title), h('p', { class: 'soft' }, text), ...kids)); }
-function nothing() {
-  if (status.busy && !list.length) return empty('scan', 'Reading your files', 'Suggestions appear here when the scan is done. You can close this window and come back.');
-  const next = ['ready', 'check', 'copies'].find(v => v !== view && status[v] > 0);
-  const words = { ready: ['Nothing waiting to move', 'New files in your folders show up here on their own.'], check: ['Nothing needs a look', 'Files that Beeruva cannot recognise appear here.'], copies: ['No copies found', 'If you save the same file twice, the extra one appears here.'] };
-  empty(view === 'copies' ? 'copies' : 'ready', ...words[view], next ? btn(`Go to ${TITLES[next]} (${status[next]})`, null, () => go(next)) : btn('Scan now', 'scan', scan));
+/* ---------- what is happening now ---------- */
+let nowKey = '';
+function now() {
+  const s = status, box = $('#now'), ai = s.ai;
+  box.hidden = !s.folders;
+  if (box.hidden) return;
+  const total = s.done + s.left, waiting = s.left > 0;
+  let kind = 'idle', title = '', text = '', actions = [];
+  const pause = () => btn('Pause', 'pause', guard(async () => { await post('pause', { on: true }); await poll(); }));
+  const resume = () => btn('Carry on', 'play', guard(async () => { await post('pause', { on: false }); await poll(); }), { class: 'btn main' });
+  const force = () => btn('Continue anyway', 'play', guard(async () => { await post('force'); await poll(); }));
+
+  if (s.hold === 'paused') {
+    kind = 'hold'; title = s.busy ? 'Pausing after this file' : 'Paused'; text = waiting ? files(s.left) + ' still to name' : 'New files are not named until you carry on.';
+    actions = [resume];
+  } else if (ai.loading) {
+    kind = 'load'; title = 'Downloading the local AI'; text = `${size(ai.got)} of ${size(ai.size)}. You can keep using your laptop, or close this window.`;
+    actions = [() => btn('Stop', 'close', guard(async () => { await post('ai/cancel'); await poll(); }))];
+  } else if (s.busy) {
+    kind = 'work';
+    title = s.phase === 'Looking for files' ? 'Looking for files' : `${s.phase || 'Working'} ${num(Math.min(s.done + 1, total) || 1)} of ${num(total || 1)}`;
+    text = s.file; actions = [pause];
+  } else if (s.hold === 'ai') {
+    kind = 'ask'; title = `${files(s.left)} need${s.left === 1 ? 's' : ''} the local AI`;
+    text = ai.error || 'It looks at photos, videos and letters, and gives them a name. It runs on this laptop, so your files never leave it. One free download, then no internet needed.';
+    actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })];
+  } else if (s.hold === 'battery') {
+    kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Beeruva waits.`; actions = [force];
+  } else if (s.hold === 'memory') {
+    kind = 'hold'; title = 'Waiting for free memory'; text = `${files(s.left)} still to name. Close a few programs or browser tabs. Beeruva looks again every minute.`; actions = [force];
+  } else if (s.hold === 'error') {
+    kind = 'ask'; title = 'The local AI stopped'; text = ai.error || 'It could not start.'; actions = [() => btn('Try again', 'scan', look, { class: 'btn main' })];
+  } else {
+    title = s.check ? `${files(s.check)} to check` : s.files ? 'Every name is clear' : 'No photos, videos or documents here yet';
+    text = s.check ? 'Beeruva has done the rest.' : 'New files are named soon after they arrive.';
+    actions = [() => btn('Look again', 'scan', look)];
+  }
+
+  // Buttons are only rebuilt when the state changes, so a click or the focus is never lost to an update.
+  const key = kind + s.hold + title.replace(/[\d,]+/g, '');
+  if (key !== nowKey) {
+    nowKey = key;
+    box.dataset.kind = kind;
+    put(box,
+      h('span', { class: 'pic' }, icon({ idle: s.check ? 'check' : 'ready', work: 'ai', load: 'ai', ask: 'ai', hold: 'pause' }[kind])),
+      h('div', { class: 'say' }, h('h2', { role: 'status' }), h('p', {}, h('span', { class: 'what' }), h('span', { class: 'eta' })), (kind === 'work' || kind === 'load') && h('progress', { 'aria-label': 'Progress' })),
+      h('div', { class: 'do' }, actions.map(a => a())));
+  }
+  const set = (q, t) => { const e = box.querySelector(q); if (e.textContent !== t) e.textContent = t; };
+  set('h2', title); set('.what', text); set('.eta', kind === 'work' && s.seconds ? left(s.seconds) : '');
+  const bar = box.querySelector('progress');
+  if (bar) {
+    if (kind === 'load') { bar.max = ai.size; bar.value = ai.got; }
+    else if (total && s.phase !== 'Looking for files') { bar.max = total; bar.value = s.done; }
+    else bar.removeAttribute('value');
+  }
+  const pic = box.querySelector('.pic'), src = kind === 'work' && s.phase === 'Naming' && s.id ? '/api/thumb?id=' + s.id : '';
+  if ((pic.dataset.src || '') !== src) {
+    pic.dataset.src = src;
+    pic.querySelector('img')?.remove();
+    if (src) pic.append(h('img', { src, alt: '', onerror: e => e.target.remove() }));
+  }
 }
-async function kept() {
-  list = await get('suggestions?skipped=1');
-  head(TITLES.kept, files(list.length)); bar.hidden = true;
-  if (!list.length) return empty('kept', 'No files here', 'Files you choose to leave in place are listed here.');
-  put(main, h('p', { class: 'hint' }, 'You asked Beeruva to leave these alone. Put one back on the list if you change your mind.'),
-    h('ul', {}, ...list.map(s => h('li', { class: 'row' }, h('div', { class: 'line grow' }, h('span', { class: 'kind' }, icon(s.type || 'file')), h('span', { class: 'what' }, h('b', {}, s.old), h('span', {}, s.in)),
-      btn('Put back on the list', 'undo', guard(async () => { await post('skip', { ids: [s.id], on: false }); await refresh(); })))))));
+const look = guard(async () => { await post('scan'); setTimeout(poll, 150); });
+const setup = guard(async () => { await post('ai/setup'); await poll(); });
+
+/* ---------- lists ---------- */
+// keyed keeps rows that did not change, so typed text, the focus and the scroll position survive an update.
+function keyed(box, list, key, draw) {
+  const old = new Map([...box.children].map(e => [e.dataset.key, e])), first = !box.dataset.drawn;
+  const fresh = list.map(x => {
+    const k = String(key(x)), sig = JSON.stringify(x), had = old.get(k);
+    if (had && had.dataset.sig === sig) return had;
+    const e = draw(x);
+    e.dataset.key = k; e.dataset.sig = sig;
+    if (!had && !first) e.classList.add('fresh');
+    return e;
+  });
+  box.dataset.drawn = '1';
+  if (!same(fresh, [...box.children])) {
+    fresh.forEach((e, i) => { if (box.children[i] !== e) box.insertBefore(e, box.children[i] || null); });
+    while (box.children.length > fresh.length) box.lastChild.remove();
+  }
+}
+function face(id, kind, has, name) {
+  const pic = h('button', { type: 'button', class: 'face', 'aria-label': 'Open ' + name, title: 'Open', onclick: guard(() => post('file/open', { id })) }, icon(kind));
+  if (!id) pic.disabled = true;
+  if (has) pic.append(h('img', { src: '/api/thumb?id=' + id, alt: '', loading: 'lazy', width: 52, height: 52, onerror: e => e.target.remove() }));
+  return pic;
+}
+const reveal = id => tool('Show in its folder', 'reveal', guard(() => post('file/reveal', { id })));
+const nameOf = n => { const [a, b] = split(n); return [a, h('span', { class: 'ext' }, b)]; };
+// frame gives a view its heading and body once; later updates only change what is inside.
+function frame(title, sub, actions) {
+  if (!main.firstChild) put(main, h('header', { class: 'top' }, h('div', {}, h('h2', {}), h('p', {})), h('div', { class: 'do' })), h('div', { class: 'body' }));
+  const [head, body] = main.children;
+  head.querySelector('h2').textContent = title;
+  head.querySelector('p').textContent = sub || '';
+  put(head.querySelector('.do'), actions || []);
+  return body;
+}
+const empty = (ic, title, text, ...more) => h('div', { class: 'empty', 'data-key': 'empty' }, icon(ic), h('h3', {}, title), h('p', {}, text), ...more);
+
+function result(o, verb, undo) {
+  const bad = o.failed.length ? ` ${files(o.failed.length)} not changed. ${o.failed[0]}` : '';
+  if (o.done || bad) toast((o.done ? `${verb} ${files(o.done)}.` : '') + bad, undo && o.moves.length && 'Undo', () => undoMoves({ ids: o.moves }));
+}
+const undoMoves = guard(async body => { toast('Putting old names back…'); result(await post('undo', body), 'Old name back on'); await refresh(); });
+
+/* ---------- renamed ---------- */
+const past = new Map();
+async function renamed() {
+  const last = Math.min(...past.keys());
+  let page = await get('history');
+  const all = [...page];
+  while (page.length === 200 && page.at(-1).id > last) all.push(...page = await get('history?before=' + page.at(-1).id)); // older pages that are open
+  if (view !== 'renamed') return;
+  past.clear();
+  for (const p of all) past.set(p.id, p);
+  drawPast();
+}
+function drawPast() {
+  const list = [...past.values()].sort((a, b) => b.id - a.id), groups = [];
+  for (const p of list) {
+    if (groups.at(-1)?.id !== p.batch) groups.push({ id: p.batch, at: p.at, count: p.count, rows: [] });
+    groups.at(-1).rows.push(p);
+  }
+  const body = frame('Renamed', status.renamed ? files(status.renamed) + ' with a clear name' : '');
+  if (!list.length) return keyed(body, [0], () => 'none', () => empty('ready', 'Nothing renamed yet', 'Each file that gets a new name shows up here, with its old name. You can undo any of them.'));
+  const more = list.length >= 200 && list.at(-1).id > 1 && !past.end;
+  keyed(body, [...groups.map(g => ({ id: g.id })), ...(more ? [{ id: 'more' }] : [])], g => g.id, g => g.id === 'more'
+    ? h('div', { class: 'more' }, btn('Show older', null, guard(async () => {
+      const old = await get('history?before=' + Math.min(...past.keys()));
+      past.end = old.length < 200;
+      for (const p of old) past.set(p.id, p);
+      drawPast();
+    })))
+    : h('section', { class: 'group' }, h('header', {}), h('div', { class: 'rows' })));
+  for (const g of groups) {
+    const [head, rows] = body.querySelector(`[data-key="${g.id}"]`).children;
+    if (head.dataset.n !== String(g.count)) {
+      head.dataset.n = g.count;
+      put(head, h('h3', {}, when(g.at)), g.count > 1 && btn(`Undo all ${num(g.count)}`, 'undo', () => ask('Give the old names back?', `${files(g.count)} renamed ${when(g.at)} get their old names again. Beeruva then leaves them alone.`, 'Undo all', () => undoMoves({ batch: g.id })), { class: 'btn quiet' }));
+    }
+    keyed(rows, g.rows.map(({ count, ...p }) => p), p => p.id, p => h('article', { class: 'row' + (p.state === 'undone' ? ' off' : '') },
+      face(p.file, p.kind, p.thumb, p.new),
+      h('div', { class: 'names' },
+        h('h4', { title: p.dir }, nameOf(p.state === 'undone' ? p.old : p.new)),
+        h('p', {}, p.state === 'undone' ? h('span', {}, 'Old name is back') : h('s', { 'aria-label': 'was ' + p.old, title: p.old }, p.old), p.state !== 'undone' && p.why && h('span', { class: 'why' }, p.why), p.from && h('span', { class: 'why' }, 'Moved from ' + base(p.from)))),
+      h('div', { class: 'do' }, p.file > 0 && reveal(p.file), p.state === 'done' && btn('Undo', 'undo', () => undoMoves({ ids: [p.id] }), { class: 'btn quiet', 'aria-label': 'Undo ' + p.new }))));
+  }
+}
+
+/* ---------- to check ---------- */
+async function check() {
+  const list = await get('list?view=check');
+  if (view !== 'check') return;
+  const plan = list.filter(i => i.state === 'plan'), stuck = list.filter(i => i.state !== 'plan');
+  const all = () => ask(`Rename ${files(plan.length)}?`, 'They get the names shown in the list. You can undo this.', 'Rename all', guard(async () => {
+    toast('Renaming…');
+    result(await post('rename', { files: plan.map(i => ({ id: i.id, name: typed(i) })) }), 'Renamed', true);
+    await refresh();
+  }));
+  const body = frame('To check', list.length ? 'Change a name if you like, then rename.' : '', plan.length > 1 && [btn(`Rename all ${num(plan.length)}`, 'ready', all, { class: 'btn main' })]);
+  const parts = [['plan', 'Suggested names', plan], ['stuck', 'Needs a name from you', stuck]].filter(p => p[2].length);
+  if (!parts.length) return keyed(body, [0], () => 'none', () => empty('ready', 'Nothing to check', 'When Beeruva is not sure of a name, the file waits here for you.'));
+  keyed(body, parts.map(p => ({ id: p[0], name: p[1] })), p => p.id, p => h('section', { class: 'group' }, h('header', {}, h('h3', {}, p.name)), h('div', { class: 'rows' })));
+  for (const [id, , items] of parts) keyed(body.querySelector(`[data-key="${id}"] .rows`), items, i => i.id, checkRow);
+}
+const field = i => main.querySelector(`#n${i.id}`);
+const typed = i => { const v = field(i)?.value.trim() ?? ''; return v === split(i.new)[0] ? '' : v; };
+function checkRow(i) {
+  const [name, ext] = split(i.new || i.name);
+  const save = guard(async () => {
+    const v = typed(i);
+    if (!v && i.state !== 'plan') { field(i).focus(); return toast('Type a name first.'); }
+    result(await post('rename', { files: [{ id: i.id, name: v }] }), 'Renamed', true);
+    await refresh();
+  });
+  const keep = guard(async () => {
+    await post('keep', { ids: [i.id], on: true });
+    toast(`${i.name} stays as it is.`, 'Undo', guard(async () => { await post('keep', { ids: [i.id], on: false }); await refresh(); }));
+    await refresh();
+  });
+  return h('article', { class: 'row edit' },
+    face(i.id, i.kind, i.thumb, i.name),
+    h('div', { class: 'names' },
+      h('label', { class: 'plate' }, h('input', { id: 'n' + i.id, value: i.state === 'plan' ? name : '', placeholder: 'Type a name', 'aria-label': 'New name for ' + i.name, spellcheck: 'false', autocomplete: 'off', maxlength: 150, onkeydown: e => { if (e.key === 'Enter') save(); } }), h('span', { class: 'ext' }, split(i.name)[1] || ext)),
+      h('p', {}, h('span', { class: 'old', title: i.dir + '\\' + i.name }, i.name), i.why && h('span', { class: 'why' }, i.why))),
+    h('div', { class: 'do' }, reveal(i.id), btn('Leave as is', null, keep, { class: 'btn quiet' }), btn('Rename', 'ready', save)));
+}
+
+/* ---------- copies ---------- */
+async function copies() {
+  const list = await get('list?view=copies');
+  if (view !== 'copies') return;
+  const groups = new Map();
+  for (const i of list) { if (!groups.has(i.twin)) groups.set(i.twin, []); groups.get(i.twin).push(i); }
+  const bytes = l => l.reduce((n, i) => n + i.size, 0);
+  const bin = l => ask(`Move ${l.length === 1 ? 'this copy' : files(l.length)} to the Recycle Bin?`, 'The original of each one stays where it is. Beeruva compares every copy with its original once more first. You can get them back from the Recycle Bin.', 'Move to Recycle Bin', guard(async () => {
+    toast('Comparing and moving…');
+    result(await post('recycle', { ids: l.map(i => i.id) }), 'Moved to the Recycle Bin:');
+    await refresh();
+  }), true);
+  const body = frame('Copies', list.length ? `${files(list.length)} with exactly the same content as another one. They take ${size(bytes(list))}.` : '', list.length > 0 && [btn(`Recycle all ${num(list.length)}`, 'trash', () => bin(list))]);
+  if (!list.length) return keyed(body, [0], () => 'none', () => empty('copies', 'No copies', 'Files with exactly the same content show up here, so you can clear the extra ones.'));
+  keyed(body, [...groups].map(([id, l]) => ({ id, l })), g => g.id, ({ id, l }) => h('section', { class: 'group twin' },
+    h('div', { class: 'row' }, face(id, l[0].kind, true, base(l[0].of)),
+      h('div', { class: 'names' }, h('h4', { title: l[0].of }, nameOf(base(l[0].of))), h('p', {}, h('span', { class: 'tag' }, 'Original, stays'), h('span', { class: 'why' }, l[0].of.slice(0, -base(l[0].of).length - 1)))),
+      h('div', { class: 'do' }, reveal(id), l.length > 1 && btn(`Recycle ${l.length} copies`, 'trash', () => bin(l), { class: 'btn quiet' }))),
+    h('div', { class: 'rows' }, l.map(i => h('div', { class: 'row small' },
+      h('div', { class: 'names' }, h('h4', {}, nameOf(i.name)), h('p', {}, h('span', { class: 'why' }, `${size(i.size)} in ${i.dir}`))),
+      h('div', { class: 'do' }, reveal(i.id), tool('Move this copy to the Recycle Bin', 'trash', () => bin([i]))))))));
+}
+
+/* ---------- folders and settings ---------- */
+const toggle = (name, text, on, fn) => h('label', { class: 'switch' }, h('span', {}, h('b', {}, name), h('small', {}, text)), h('input', { type: 'checkbox', role: 'switch', checked: on, onchange: guard(async e => { try { await fn(e.target.checked); } catch (err) { e.target.checked = !e.target.checked; throw err; } }) }));
+const AUTO = ['Rename without asking', 'When Beeruva is sure. The rest waits in To check. You can undo every rename.'];
+const DEEP = ['Folders inside it too', 'Program and project folders are always left alone.'];
+
+async function folders() {
+  const s = await get('settings');
+  if (view !== 'folders') return;
+  const body = frame('Folders', 'Beeruva names the files in these folders. They stay where they are.', [btn('Add a folder', 'plus', () => choose(), { class: 'btn main' })]);
+  keyed(body, s.folders, f => f.id, f => {
+    const set = async v => { Object.assign(f, v); await post('folders/set', f); await poll(); };
+    return h('section', { class: 'card' },
+      h('header', {}, icon('folder'), h('div', {}, h('h3', {}, base(f.path)), h('p', {}, `${f.path}, ${files(f.files)}`)),
+        btn('Remove', null, () => ask(`Stop naming files in ${base(f.path)}?`, 'No file is touched. Names that Beeruva gave stay, and you can still undo them.', 'Remove', guard(async () => { await post('folders/remove', { id: f.id }); await refresh(); })), { class: 'btn quiet' })),
+      toggle(...AUTO, f.auto, on => set({ auto: on })),
+      toggle(...DEEP, f.deep, on => set({ deep: on })));
+  });
+}
+async function settings() {
+  const s = await get('settings'), ai = status.ai;
+  if (view !== 'settings') return;
+  const body = frame('Settings', '');
+  put(body,
+    h('section', { class: 'card' },
+      h('header', {}, icon('ai'), h('div', {}, h('h3', {}, 'Local AI'), h('p', {}, ai.ready ? 'Ready. It works without internet.' : ai.loading ? `Downloading, ${size(ai.got)} of ${size(ai.size)}` : 'Not downloaded yet')),
+        !ai.ready && !ai.loading && btn(`Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })),
+      h('p', { class: 'note' }, 'Qwen3.5 0.8B, a small open model. It uses about 1.2 GB of memory while it names files and closes when it is done. It waits when the laptop is on battery or short of memory.')),
+    h('section', { class: 'card' },
+      s.canAutostart && toggle('Start with Windows', 'Beeruva waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
+      h('p', { class: 'note' }, 'Closing this window does not stop Beeruva. Quit does.'),
+      h('div', { class: 'end' }, btn('Quit Beeruva', 'power', () => ask('Quit Beeruva?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
+        offline = true;
+        await post('quit');
+        put(document.body, h('div', { class: 'bye' }, h('img', { src: '/icon.png', alt: '', width: 64, height: 64 }), h('h2', {}, 'Beeruva is closed'), h('p', {}, 'You can close this window.')));
+      }))))),
+    h('p', { class: 'fine' }, `Version ${s.version}. Your names and history are kept in ${s.data}`));
 }
 
 /* ---------- first start ---------- */
-async function welcome() {
-  const b = await get('browse');
-  head('Welcome', ''); bar.hidden = true;
-  const add = guard(async p => { await post('folders/add', { path: p }); view = 'ready'; await refresh(); });
-  put(main, h('div', { class: 'start' }, h('h3', {}, 'Which folder gets messy?'), h('p', { class: 'soft' }, 'Pick one to start. You can add more later in Settings.'),
-    h('ul', { class: 'choices' },
-      ...b.dirs.filter(d => !/^([A-Z]:\\|\/)$/.test(d.name)).slice(0, 6).map(d => h('li', {}, h('button', { type: 'button', onclick: () => add(d.path) }, icon('folder'), h('span', { class: 'what' }, h('b', {}, d.name), h('span', {}, d.path)), icon('chevron', 'turn')))),
-      h('li', {}, h('button', { type: 'button', onclick: () => choose('Pick a folder to tidy', add) }, icon('plus'), h('span', { class: 'what' }, h('b', {}, 'Another folder…'), h('span', {}, 'Browse this computer')), icon('chevron', 'turn')))),
-    h('ul', { class: 'vows' },
-      h('li', {}, icon('ready'), h('span', {}, 'You approve every move. Beeruva only suggests.')),
-      h('li', {}, icon('undo'), h('span', {}, 'Any move can be undone from History.')),
-      h('li', {}, icon('lock'), h('span', {}, 'Your files never leave this computer.')))));
-}
-
-/* ---------- files ---------- */
-let turn = 0;
-async function find() {
-  const n = ++turn, q = query.trim();
-  const r = await get(`search?q=${encodeURIComponent(q)}&folder=${encodeURIComponent(folder)}`);
-  if (n !== turn || view !== 'files') return;
-  found = r; bar.hidden = true;
-  const count = r.length === 200 ? 'First 200 files' : files(r.length);
-  head(q ? `Results for “${q}”` : folder ? folder.replaceAll('/', ' / ') : TITLES.files, `${count}, ${q ? 'best match first' : 'newest first'}`);
-  const pre = folder ? folder + '/' : '', subs = new Map();
-  if (folder && !q) for (const x of shelves) if (x.folder.startsWith(pre)) { const k = pre + x.folder.slice(pre.length).split('/')[0]; subs.set(k, (subs.get(k) || 0) + x.files); }
-  if (!r.length) return empty('search', q ? 'No file matches' : 'No files here', q ? 'Try fewer words, or a word from inside the file. For example, “payslip last month”.' : 'Sorted files appear here after you move them.');
-  put(main,
-    folder && (subs.size > 0 || folder.includes('/')) && h('div', { class: 'subs' },
-      folder.includes('/') && btn('Back', 'back', () => go('files', folder.slice(0, folder.lastIndexOf('/')))),
-      ...[...subs].map(([k, c]) => btn(`${k.slice(pre.length)} (${c})`, 'folder', () => go('files', k)))),
-    h('ul', {}, ...r.map(fileRow)));
-  if (chosen) { const f = r.find(x => x.id === chosen); if (f) pick(f.id, () => filePanel(f)); else close(); }
-}
-function fileRow(f) {
-  return h('li', { class: 'row', 'data-id': f.id }, h('button', { type: 'button', onclick: () => pick(f.id, () => filePanel(f)), ondblclick: () => openFile(f.id) },
-    h('span', { class: 'kind' }, icon(f.kind || 'file')),
-    h('span', { class: 'what' }, h('b', {}, f.name), h('span', {}, ...(f.bit ? marks(f.bit) : [f.folder]))),
-    !f.lib && h('span', { class: 'tag look' }, 'Not sorted yet'),
-    h('span', { class: 'end' }, day(f.at), h('br'), size(f.size))));
-}
-const marks = t => t.split('\x01').flatMap((p, i) => { if (!i) return [p]; const [a, b] = p.split('\x02'); return [h('mark', {}, a), b || '']; });
-function filePanel(f) {
-  put(info, panelHead(f.kind || 'file', f.name),
-    h('section', {}, h('h4', {}, 'What you can do'),
-      act('open', 'Open file', f.kind === 'app' || f.kind === 'code' ? 'Shows it in its folder. Beeruva never runs programs.' : 'Opens it in its usual app.', () => openFile(f.id)),
-      act('reveal', 'Show in folder', 'Opens File Explorer with this file selected.', () => reveal(f.id)),
-      act('link', 'Copy location', 'Copies the full path, handy for upload boxes.', guard(async () => { await navigator.clipboard.writeText(f.path); toast('Location copied.'); }))),
-    f.bit && h('section', {}, h('h4', {}, 'Where it matches'), h('p', { class: 'bit' }, ...marks(f.bit))),
-    h('section', {}, h('dl', { class: 'facts' }, fact('Folder', f.lib ? soft(f.folder) : f.folder), fact('Changed on', day(f.at)), fact('Size', size(f.size)))));
-}
-
-/* ---------- history ---------- */
-async function past() {
-  const b = await get('history');
-  head(TITLES.history, b.length ? 'Newest first' : ''); bar.hidden = true;
-  if (!b.length) return empty('history', 'No moves yet', 'Every move you make is listed here, and you can undo it at any time.');
-  put(main, h('p', { class: 'hint' }, 'Undo puts files back in their old folder with their old names.'), ...b.map(x => {
-    const left = x.moved - x.back, when = new Date(x.at * 1000).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' });
-    return h('section', { class: 'past' },
-      h('div', {}, h('span', { class: 'kind' }, icon(left ? 'move' : 'undo')), h('span', { class: 'what' }, h('b', {}, `${files(x.moved)} moved`), h('span', {}, when + (x.back ? `, ${left ? x.back + ' put back' : 'all put back'}` : ''))),
-        left > 0 && btn(`Undo ${files(left)}`, 'undo', () => undo(x.id))),
-      h('details', {}, h('summary', {}, 'See the files'), h('ul', {}, ...x.items.map(m => h('li', {}, h('div', {}, base(m.to)), h('div', { class: 'soft small' }, m.note ? `Not moved. ${m.note}.` : `Was ${m.from}`))))));
-  }));
-}
-
-/* ---------- settings ---------- */
-async function settings() {
-  const [s, m] = await Promise.all([get('settings'), get('models')]);
-  if (view !== 'settings') return;
-  head(TITLES.settings, 'Saved on this computer only'); bar.hidden = true;
-  const save = (o, words) => guard(async () => { await post('settings', { settings: o }); toast(words || 'Saved.'); status = await get('status'); busy(); })();
-  const part = (title, text, ...lines) => h('section', {}, h('h3', {}, title), h('p', { class: 'small' }, text), h('div', { class: 'card' }, ...lines.flat()));
-  const words = (name, text) => h('span', { class: 'grow' }, h('b', {}, name), text && h('span', {}, text));
-  const radio = (v, name, text) => h('label', { class: 'line' }, h('input', { type: 'radio', name: 'rename', checked: s.rename === v, onchange: () => save({ rename: v }) }), words(name, text));
-  const add = guard(async p => { await post('folders/add', { path: p }); await refresh(); });
-
-  const rules = s.rules.split('\n').filter(l => l.includes('=')).map(l => { const i = l.indexOf('='); return [l.slice(0, i).trim(), l.slice(i + 1).trim()]; });
-  const box = h('div', { class: 'card' });
-  const keep = () => save({ rules: rules.filter(r => r[0] && r[1]).map(r => `${r[0].replaceAll('=', ' ')} = ${r[1]}`).join('\n') }, 'Rule saved.');
-  const drawRules = () => put(box, ...rules.map((r, i) => h('div', { class: 'line rule' },
-    h('input', { value: r[0], placeholder: 'Word in the file', 'aria-label': 'Word in the file', onchange: e => { r[0] = e.target.value.trim(); if (r[1]) keep(); } }), h('span', { class: 'soft' }, 'goes to'),
-    h('input', { value: r[1], placeholder: 'Folder', list: 'shelves', 'aria-label': 'Folder', onchange: e => { r[1] = e.target.value.trim(); if (r[0]) keep(); } }),
-    btn('Remove', null, () => { rules.splice(i, 1); drawRules(); keep(); }))),
-    h('div', { class: 'line' }, btn('Add a rule', 'plus', () => { rules.push(['', '']); drawRules(); [...box.querySelectorAll('.rule')].pop().querySelector('input').focus(); })));
-  drawRules();
-
-  put(main, h('div', { class: 'prefs' },
-    part('Folders to tidy', 'Beeruva watches these and suggests what to do with new files. Code projects and installed programs are left alone.',
-      s.folders.map(f => h('div', { class: 'line' }, icon('folder'), words(base(f.path), f.path),
-        h('label', { class: 'tag' }, 'Include subfolders', h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: f.deep, onchange: guard(async e => { await post('folders/deep', { id: f.id, on: e.target.checked }); toast(e.target.checked ? 'Files in subfolders will be sorted too.' : 'Only loose files will be sorted.'); }) })),
-        btn('Stop watching', null, guard(async () => { await post('folders/remove', { id: f.id }); await refresh(); toast(`${base(f.path)} is no longer watched. Its files were not touched.`); })))),
-      h('div', { class: 'line' }, btn('Add a folder…', 'plus', () => choose('Pick a folder to tidy', add)))),
-    part('Library', 'Sorted files go here. Changing it does not move files that are already sorted.',
-      h('div', { class: 'line' }, icon('folder'), words(base(s.library), s.library), btn('Change…', null, () => choose('Pick where sorted files go', guard(async p => { await post('settings', { settings: { library: p } }); await refresh(); toast('Library changed.'); })))),
-      s.cloudy && h('div', { class: 'line' }, icon('warn'), words('This folder may be copied to the internet', 'OneDrive or a similar app seems to sync it. Pick a folder outside it to keep files only on this computer.'))),
-    part('Renaming', 'You can always change a name before you move a file.',
-      radio('unclear', 'Only unclear names', 'Renames files like “scan0042” and keeps names that already make sense.'),
-      radio('all', 'Every document it recognises', 'Gives all documents the same tidy pattern.'),
-      radio('never', 'Never rename', 'Only sorts files into folders.')),
-    h('section', {}, h('h3', {}, 'Your own rules'), h('p', { class: 'small' }, 'Send every file that mentions a word to the folder you want. For example, “school fees” goes to Education/Fees.'), box),
-    part('Local AI', 'Writes better names for unusual documents. It runs on this computer, opens only when needed and closes itself after.',
-      h('label', { class: 'line' }, icon('ai'), words('AI model', m.models.length ? `Free memory now: ${size(m.free * 1048576)}` : 'No model found. Beeruva works fine without one. To add one, run setup-ai.ps1, then open Settings again.'),
-        h('select', { disabled: !m.models.length, onchange: async e => { await save({ ai: e.target.value }); settings(); } }, h('option', { value: '' }, 'Off'), ...m.models.map(x => h('option', { value: x.id, selected: x.id === s.ai }, `${x.name}, ${size(x.mb * 1e6)}`)))),
-      s.ai && h('div', { class: 'line' }, words('Name unclear files now', 'Goes through your unclear files straight away, even on battery.'), btn('Start naming', 'ai', guard(async () => { await post('ainow'); toast('The local AI is naming your unclear files.'); })))),
-    part('This app', `Version ${s.version}. Beeruva keeps its index in ${s.data}.`,
-      s.canAutostart && h('label', { class: 'line' }, words('Start with Windows', 'Opens quietly near the clock when you sign in.'), h('input', { type: 'checkbox', role: 'switch', class: 'switch', checked: s.autostart, onchange: e => save({ autostart: e.target.checked ? '1' : '0' }) })),
-      h('div', { class: 'line' }, words('Quit Beeruva', 'Stops watching your folders until you open it again. Closing this window does not stop it.'), btn('Quit', 'power', guard(async () => {
-        await post('quit'); $('#side').hidden = true; document.querySelector('.tools').hidden = true;
-        empty('power', 'Beeruva has stopped', 'You can close this window. Open Beeruva again from its icon.'); status = null;
-      }))))));
+function welcome() {
+  if (main.querySelector('.hello')) return;
+  const pairs = [['IMG_20260412_1193.jpg', 'Cow standing in a field 2026-04-12.jpg'], ['other 1 copy copy.jpg', 'Ravi Kumar Aadhaar Card.jpg'], ['scan0007.pdf', 'Kaveri Electronics Invoice 2026-12-04.pdf']];
+  put(main, h('div', { class: 'hello' },
+    h('h2', {}, 'Every file gets its proper name'),
+    h('p', {}, 'Choose a folder. Beeruva looks inside each photo, video, PDF and document, and gives badly named ones a clear name. Files stay in their folder, and nothing leaves this laptop.'),
+    btn('Choose a folder', 'folder', () => choose(), { class: 'btn main big' }),
+    h('ul', { class: 'demo', 'aria-label': 'Examples' }, pairs.map(([a, b]) => h('li', {}, h('s', {}, a), icon('chevron'), h('b', {}, b))))));
 }
 
 /* ---------- dialogs ---------- */
 const dlg = $('#dlg');
-const dlgHead = (title, sub, ...lead) => h('header', {}, ...lead, h('div', {}, h('h3', { id: 'dlgTitle' }, title), sub && h('p', { class: 'path' }, sub)), h('button', { class: 'tool', type: 'button', 'aria-label': 'Close', onclick: () => dlg.close() }, icon('close')));
-async function choose(title, fn) {
-  const load = guard(async path => {
-    const b = await get('browse?path=' + encodeURIComponent(path));
-    put(dlg, dlgHead(title, b.path || 'Your folders and drives', b.path && h('button', { class: 'tool', type: 'button', 'aria-label': 'Up one level', onclick: () => load(b.parent) }, icon('back'))),
-      h('ul', { class: 'dirs scroll' }, ...b.dirs.map(x => h('li', {}, h('button', { type: 'button', onclick: () => load(x.path) }, icon('folder'), h('span', { class: 'what' }, x.name)))),
-        !b.dirs.length && h('li', { class: 'hint' }, b.error || 'No folders inside this one.')),
-      h('footer', {}, btn('Cancel', null, () => dlg.close()), btn(b.path ? `Use “${base(b.path)}”` : 'Open a folder first', null, () => { dlg.close(); fn(b.path); }, { class: 'btn main', disabled: !b.path })));
-  });
-  await load('');
-  if (!dlg.open) dlg.showModal();
-}
-function guide() {
-  const line = (ic, name, text) => h('li', {}, icon(ic), h('div', {}, h('b', {}, name), h('p', { class: 'soft small' }, text)));
-  const key = (k, text) => h('li', {}, h('kbd', {}, k), h('span', {}, text));
-  put(dlg, dlgHead('What the buttons do'), h('div', { class: 'guide scroll', tabindex: '0' },
-    h('h4', {}, 'Tidying'), h('ul', {},
-      line('scan', 'Scan now', 'Looks for new and changed files straight away. Beeruva also does this by itself.'),
-      line('move', 'Move files', 'Moves the ticked files into your library with their new names. You can undo it.'),
-      line('copies', 'Set aside', 'Moves extra copies into the _Duplicates folder. Nothing is deleted.'),
-      line('kept', 'Leave it in place', 'Takes a file off the list and does not move it.')),
-    h('h4', {}, 'Any file'), h('ul', {},
-      line('open', 'Open file', 'Opens it in its usual app.'),
-      line('reveal', 'Show in folder', 'Opens File Explorer with the file selected.'),
-      line('link', 'Copy location', 'Copies the full path, handy for upload boxes.'),
-      line('undo', 'Undo', 'Puts files back in their old folder with their old names.')),
-    h('h4', {}, 'Keyboard'), h('ul', {}, key('/', 'Search'), key('↑ ↓', 'Go through the list'), key('Space', 'Tick or untick the file'), key('Enter', 'Show its details'), key('Esc', 'Close the details'), key('?', 'This guide'))));
-  if (!dlg.open) dlg.showModal();
-}
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
-
-/* ---------- search box, keyboard, tooltips ---------- */
-let typing;
-const search = () => { query = $('#q').value; if (view !== 'files') { view = 'files'; folder = ''; } if (query) folder = ''; chosen = 0; info.hidden = true; nav(); render(); };
-$('#q').addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(search, 170); });
-$('#find').addEventListener('submit', e => { e.preventDefault(); clearTimeout(typing); search(); });
-$('#find').prepend(icon('search'));
-$('#scan').append(icon('scan'), 'Scan now');
-$('#scan').addEventListener('click', scan);
-$('#help').append(icon('help'));
-$('#help').addEventListener('click', guide);
-$('#menu').append(icon('menu'));
-$('#menu').addEventListener('click', () => side(true));
-$('#veil').addEventListener('click', () => side(false));
-$('#scan').dataset.tip = 'Look for new and changed files now';
-
-addEventListener('keydown', e => {
-  const typingNow = /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName) && !/checkbox|radio/.test(document.activeElement.type);
-  if (dlg.open) return;
-  if (e.key === 'Escape') { if ($('#side').classList.contains('open')) side(false); else if (chosen) { const r = main.querySelector('.row.on > button'); close(); r?.focus(); } return; }
-  if (typingNow || e.ctrlKey || e.altKey || e.metaKey) return;
-  if (e.key === '/') { e.preventDefault(); $('#q').focus(); }
-  if (e.key === '?') { e.preventDefault(); guide(); }
-  const at = document.activeElement.closest?.('.row > button');
-  if (at && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-    e.preventDefault();
-    const all = [...main.querySelectorAll('.row > button')].filter(b => b.offsetParent), to = all[all.indexOf(at) + (e.key === 'ArrowDown' ? 1 : -1)];
-    if (to) { to.focus(); if (chosen && !dirty) to.click(); }
-  }
-  if (at && e.key === ' ') { const t = at.parentElement.querySelector('.box input'); if (t) { e.preventDefault(); t.click(); } }
-});
-
-// Tooltips name icon-only buttons and explain the rest. They appear on hover and on keyboard focus.
-let tipTimer;
-const tip = $('#tip');
-function showTip(e) {
-  const b = e.target.closest?.('button'), text = b && (b.dataset.tip || (b.classList.contains('tool') && b.getAttribute('aria-label')));
-  clearTimeout(tipTimer); tip.hidden = true;
-  if (!text) return;
-  tipTimer = setTimeout(() => {
-    if (!b.isConnected) return;
-    tip.textContent = text; tip.hidden = false;
-    const r = b.getBoundingClientRect(), t = tip.getBoundingClientRect(), under = r.bottom + 8 + t.height < innerHeight;
-    tip.style.left = Math.max(8, Math.min(innerWidth - t.width - 8, r.left + r.width / 2 - t.width / 2)) + 'px';
-    tip.style.top = (under ? r.bottom + 8 : r.top - t.height - 8) + 'px';
-  }, 450);
+function ask(title, text, yes, fn, danger) {
+  put(dlg, h('h2', { id: 'dlgTitle' }, title), h('p', {}, text),
+    h('div', { class: 'end' }, btn('Cancel', null, () => dlg.close()), btn(yes, null, () => { dlg.close(); fn(); }, { class: 'btn main' + (danger ? ' danger' : ''), autofocus: true })));
+  dlg.showModal();
 }
-addEventListener('mouseover', showTip);
-addEventListener('focusin', e => { if (e.target.matches?.(':focus-visible')) showTip(e); });
-addEventListener('mousedown', () => { clearTimeout(tipTimer); tip.hidden = true; });
-addEventListener('focusout', () => { clearTimeout(tipTimer); tip.hidden = true; });
-
-/* ---------- start ---------- */
-async function poll() {
-  if (!status) return; // stopped by the person
-  if (!document.hidden) {
+async function choose() {
+  let at = { path: '' }, auto = true, deep = true;
+  const list = h('div', { class: 'dirs' }), path = h('input', { 'aria-label': 'Folder path', placeholder: 'Pick a folder below, or paste its path', spellcheck: 'false', onkeydown: e => { if (e.key === 'Enter') open(path.value.trim()); }, oninput: () => { add.disabled = !path.value.trim(); } });
+  const bad = h('p', { class: 'bad', role: 'alert' });
+  const add = btn('Use this folder', null, async () => {
     try {
-      const old = status;
-      status = await get('status');
-      busy();
-      const news = status.last !== seen || old.busy !== status.busy || ['ready', 'check', 'copies', 'kept', 'files'].some(k => old[k] !== status[k]);
-      if (news) {
-        shelves = await get('shelves'); nav();
-        if (!status.busy) seen = status.last;
-        if (!dirty && !dlg.open && ['ready', 'check', 'copies'].includes(view) && !status.busy) { const y = main.scrollTop; await tidy(); main.scrollTop = y; }
-      }
-    } catch (e) { $('#sub').textContent = 'Beeruva is not running. Open it again from its icon.'; }
-  }
-  setTimeout(poll, status?.busy ? 800 : 4000);
+      await post('folders/add', { path: path.value.trim(), auto, deep });
+      dlg.close();
+      go('renamed');
+      setTimeout(poll, 150);
+    } catch (e) { bad.textContent = e.message; }
+  }, { class: 'btn main', disabled: true });
+  const up = tool('Back', 'back', () => open(at.parent || ''));
+  const open = guard(async p => {
+    at = await get('browse?path=' + encodeURIComponent(p));
+    path.value = at.path; add.disabled = !at.path; up.disabled = !at.path; bad.textContent = at.error;
+    put(list, at.dirs.map(d => h('button', { type: 'button', onclick: () => open(d.path) }, icon('folder'), h('span', {}, d.name), icon('chevron'))), !at.dirs.length && !at.error && h('p', {}, 'No folders inside this one.'));
+    list.scrollTop = 0;
+  });
+  put(dlg, h('h2', { id: 'dlgTitle' }, 'Which folder needs clear names?'), h('div', { class: 'path' }, up, path), list, bad,
+    toggle(...AUTO, auto, async on => { auto = on; }), toggle(...DEEP, deep, async on => { deep = on; }),
+    h('div', { class: 'end' }, btn('Cancel', null, () => dlg.close()), add));
+  dlg.showModal();
+  await open('');
 }
-(async () => {
+
+/* ---------- updates ---------- */
+const VIEWS = { renamed, check, copies, folders, settings };
+const render = guard(async () => {
+  if (!status.folders && (view === 'renamed' || view === 'check' || view === 'copies') && !status.renamed) return welcome();
+  if (main.querySelector('.hello')) main.replaceChildren();
+  await VIEWS[view]();
+});
+const counts = () => [status.renamed, status.check, status.copies, status.folders, status.last, status.ai.ready, status.ai.loading, view === 'folders' && status.files].join();
+async function refresh() {
+  status = await get('status');
+  seen = counts();
+  nav(); now();
+  await render();
+}
+let timer;
+async function poll() {
+  clearTimeout(timer);
+  if (offline) return;
   try {
-    await refresh();
-    const names = ['Identity', 'Certificates', 'Finance/Bank Statements', 'Finance/Bills', 'Finance/Invoices', 'Finance/Salary', 'Finance/Tax', 'Finance/Insurance', 'Finance/Loans', 'Work/Letters', 'Work/Meetings', 'Resumes', 'Education/Marks', 'Education/Exams', 'Education/Notes', 'Medical', 'Travel', 'Legal', 'Property', 'Vehicle', 'Personal/Letters', 'Personal/Notes'];
-    $('#shelves').append(...[...new Set([...shelves.map(x => x.folder), ...names])].sort().map(f => h('option', { value: f })));
-    if (status.folders && !status.ready) { const v = ['check', 'copies'].find(k => status[k] > 0); if (v) go(v); }
-  } catch (e) { head('Beeruva', ''); empty('warn', 'Beeruva could not load', e.message); }
-  setTimeout(poll, 700);
-})();
+    if (!document.hidden) {
+      status = await get('status');
+      nav(); now();
+      const c = counts();
+      if (c !== seen) { seen = c; await render(); }
+    }
+    timer = setTimeout(poll, status.busy || status.ai?.loading ? 1000 : 3000);
+  } catch (e) {
+    put($('#now'), h('span', { class: 'pic' }, icon('warn')), h('div', { class: 'say' }, h('h2', { role: 'status' }, 'Beeruva is not running'), h('p', {}, 'Open it again from its icon.')));
+    $('#now').hidden = false; $('#now').dataset.kind = 'ask'; nowKey = '';
+    timer = setTimeout(poll, 5000);
+  }
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
+poll();
