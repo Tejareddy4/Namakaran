@@ -204,6 +204,7 @@ check("the older one is gone", wait(lambda: not older.exists(), 20))
 check("the setup file is cleaned up", wait(lambda: not (data / "update").exists(), 20))
 
 print("== it is removed from its own settings")
+subprocess.run([home, "--quit"], timeout=30)  # the one that the update opened
 c = App(home)
 check("the button is there", c.ask("settings")["canRemove"])
 model = data / "ai" / "Qwen3.5-0.8B-Q4_K_M.gguf"
