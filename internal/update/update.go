@@ -20,7 +20,7 @@ import (
 
 // Variables, so the update test can point them at itself.
 var (
-	feed  = "https://api.github.com/repos/Tejareddy4/Beeruva/releases/latest"
+	feed  = "https://api.github.com/repos/Tejareddy4/Namakaran/releases/latest"
 	files = "https://github.com/Tejareddy4/" // any repository of the owner, so that the repository can be renamed
 )
 

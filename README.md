@@ -17,7 +17,7 @@ Up to version 2.1 the app was called Beeruva. The setup replaces it, and folders
 
 ## Download and install
 
-**[Download Namakaran-Setup.exe](https://github.com/Tejareddy4/Beeruva/releases/latest/download/Namakaran-Setup.exe)** (64-bit Windows 10 or 11)
+**[Download Namakaran-Setup.exe](https://github.com/Tejareddy4/Namakaran/releases/latest/download/Namakaran-Setup.exe)** (64-bit Windows 10 or 11)
 
 1. Click the link. Your browser saves `Namakaran-Setup.exe` in your **Downloads** folder.
 2. Open **Downloads** in File Explorer (or press `Ctrl` + `J` in the browser) and double-click `Namakaran-Setup.exe`.
@@ -27,15 +27,15 @@ Up to version 2.1 the app was called Beeruva. The setup replaces it, and folders
 
 An older version, also one called Beeruva, does not have to be closed or removed first. The setup does that; see [Updating](#updating).
 
-To check that a download is the real one, run `Get-FileHash "$HOME\Downloads\Namakaran-Setup.exe"` in PowerShell and compare the code with [SHA256SUMS.txt](https://github.com/Tejareddy4/Beeruva/releases/latest/download/SHA256SUMS.txt).
+To check that a download is the real one, run `Get-FileHash "$HOME\Downloads\Namakaran-Setup.exe"` in PowerShell and compare the code with [SHA256SUMS.txt](https://github.com/Tejareddy4/Namakaran/releases/latest/download/SHA256SUMS.txt).
 
 ### Without installing
 
-1. Download [Namakaran-portable.zip](https://github.com/Tejareddy4/Beeruva/releases/latest/download/Namakaran-portable.zip). It is also saved in **Downloads**.
+1. Download [Namakaran-portable.zip](https://github.com/Tejareddy4/Namakaran/releases/latest/download/Namakaran-portable.zip). It is also saved in **Downloads**.
 2. Right-click the zip and choose **Extract All**. Do not open the app from inside the zip.
 3. Open the new folder, then `Namakaran`, and double-click `Namakaran.exe`.
 
-Every version is on the [releases page](https://github.com/Tejareddy4/Beeruva/releases).
+Every version is on the [releases page](https://github.com/Tejareddy4/Namakaran/releases).
 
 ### Where everything is
 
