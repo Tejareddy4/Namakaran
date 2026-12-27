@@ -372,7 +372,7 @@ Section "Uninstall"
   ${ElseIf} ${FileExists} "$0\index.db"
     StrCpy $Ending "${ENDING}The history is still in use, so it could not be removed. Restart the computer, then delete this folder:$\r$\n$0"
   ${Else}
-    StrCpy $Ending "${ENDING}Its settings and history are gone too."
+    StrCpy $Ending "${ENDING}Namakaran's settings and history are gone too."
   ${EndIf}
   !insertmacro Say "Done"
 SectionEnd

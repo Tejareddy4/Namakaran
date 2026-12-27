@@ -106,7 +106,7 @@ def press(title, button):
 
 def shot(name):
     (dist / "shots").mkdir(exist_ok=True)
-    to = dist / "shots" / (name.replace(" ", "-").replace(",", "") + ".png")
+    to = dist / "shots" / (f"{len(list((dist / 'shots').iterdir())) + 1}-" + name.replace(" ", "-").replace(",", "") + ".png")
     subprocess.run(["powershell", "-NoProfile", "-Command", f"Add-Type -A System.Windows.Forms,System.Drawing; $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('{to}')"])
 
 
