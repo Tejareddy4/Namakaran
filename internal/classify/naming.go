@@ -64,20 +64,21 @@ next:
 	return false
 }
 
-// DocName builds "Ravi Kumar Aadhaar Card" or "Kaveri Stores Invoice 2026-12-04".
+// DocName builds "Ravi Kumar Aadhaar Card", "Ravi Kumar Income Certificate 2025-06-02 valid 2025-2026" or "Kaveri Stores Invoice 2026-12-04".
 func DocName(r Result) string {
 	who := r.Who
 	if strings.Contains(norm(who), norm(r.Type)) {
 		who = ""
 	}
-	return SafeName(strings.Join(strings.Fields(who+" "+r.Type+" "+r.Date), " "))
+	return SafeName(strings.Join(strings.Fields(who+" "+r.Type+" "+r.Date+" "+r.Span()), " "))
 }
 
 var (
-	reLead  = regexp.MustCompile(`(?i)^\s*(?:(?:this|the|here|it|there|an?)\s+)?(?:(?:is|are|shows?|image|picture|photo|photograph|screenshot|close-?up|view|scene)\s+)*(?:of\s+)?(?:(?:an?|the|some)\s+)?`)
-	article = map[string]bool{"a": true, "an": true, "the": true, "its": true, "his": true, "her": true, "their": true}
-	joint   = map[string]bool{"with": true, "on": true, "in": true, "at": true, "near": true, "of": true, "that": true, "which": true, "through": true, "over": true, "under": true, "by": true, "from": true, "to": true, "for": true, "while": true, "against": true, "behind": true, "beside": true, "into": true, "during": true}
-	vague   = map[string]bool{"image": true, "picture": true, "photo": true, "text": true, "unknown": true, "object": true, "background": true, "none": true}
+	reLead   = regexp.MustCompile(`(?i)^\s*(?:(?:this|the|here|it|there|an?)\s+)?(?:(?:is|are|shows?|image|picture|photo|photograph|screenshot|close-?up|view|scene)\s+)*(?:of\s+)?(?:(?:an?|the|some)\s+)?`)
+	reCalled = regexp.MustCompile(`\s+(?:named|called)(?:\s+\p{Lu}[\p{L}'-]*)+`) // the model cannot know names, so it made this up
+	article  = map[string]bool{"a": true, "an": true, "the": true, "its": true, "his": true, "her": true, "their": true}
+	joint    = map[string]bool{"with": true, "on": true, "in": true, "at": true, "near": true, "of": true, "that": true, "which": true, "through": true, "over": true, "under": true, "by": true, "from": true, "to": true, "for": true, "while": true, "against": true, "behind": true, "beside": true, "into": true, "during": true}
+	vague    = map[string]bool{"image": true, "picture": true, "photo": true, "text": true, "unknown": true, "object": true, "background": true, "none": true}
 )
 
 // CaptionName turns the model's caption into a short file name, or nothing if it is of no use.
@@ -86,6 +87,7 @@ func CaptionName(c string) string {
 	if i := strings.IndexAny(c, ",.;:!?("); i > 0 {
 		c = c[:i]
 	}
+	c = reCalled.ReplaceAllString(c, "")
 	c = reLead.ReplaceAllString(strings.Trim(c, `"'* `), "")
 	var w []string
 	for _, x := range strings.Fields(c) {

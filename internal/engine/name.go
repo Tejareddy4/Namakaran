@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
@@ -45,7 +46,7 @@ func (e *Engine) Run() {
 		case <-full.C:
 			e.round(true)
 		case <-soon.C: // power or memory may be back
-			if h := e.held(); h == "battery" || h == "memory" {
+			if h, w := e.held(); h == "battery" || h == "memory" || w != "" {
 				e.round(false)
 			}
 		}
@@ -147,7 +148,12 @@ func (e *Engine) Pause(on bool) {
 // Force names files now, even on battery or with little free memory.
 func (e *Engine) Force() { e.force.Store(true); e.Pause(false) }
 
-func (e *Engine) held() string { e.prog.Lock(); defer e.prog.Unlock(); return e.prog.Hold }
+// held says why naming waits, and why learning does.
+func (e *Engine) held() (naming, learning string) {
+	e.prog.Lock()
+	defer e.prog.Unlock()
+	return e.prog.Hold, e.prog.Wait
+}
 
 func (e *Engine) hold(why string) { e.prog.Lock(); e.prog.Hold = why; e.prog.Unlock() }
 
@@ -161,6 +167,7 @@ func (e *Engine) round(look bool) {
 		e.busy.Store(false)
 	}()
 	e.hold("")
+	e.nameAsked()
 	if look {
 		e.show(lookPhase, 0, "")
 		n := e.scan()
@@ -178,6 +185,7 @@ func (e *Engine) round(look bool) {
 	e.nameCopies()
 	e.askAI()
 	e.nameCopies()
+	e.learnAll()
 	e.setLast()
 }
 
@@ -187,16 +195,17 @@ func (e *Engine) halt() bool {
 		e.hold("paused")
 		return true
 	}
-	return e.stopped()
+	return e.stopped() || e.rush.Load()
 }
 
 type row struct {
 	id, size, mtime, twin                         int64
 	path, dir, name, ext, kind, state, text, note string
 	thumb                                         []byte
+	asked                                         bool
 }
 
-const cols = `id,size,mtime,twin,path,dir,name,ext,kind,state,text,note,thumb`
+const cols = `id,size,mtime,twin,path,dir,name,ext,kind,state,text,note,thumb,asked`
 
 func (e *Engine) rows(where string, a ...any) []row {
 	r, err := e.DB.Query(`SELECT `+cols+` FROM files WHERE `+where, a...)
@@ -207,7 +216,7 @@ func (e *Engine) rows(where string, a ...any) []row {
 	var out []row
 	for r.Next() {
 		var f row
-		if r.Scan(&f.id, &f.size, &f.mtime, &f.twin, &f.path, &f.dir, &f.name, &f.ext, &f.kind, &f.state, &f.text, &f.note, &f.thumb) == nil {
+		if r.Scan(&f.id, &f.size, &f.mtime, &f.twin, &f.path, &f.dir, &f.name, &f.ext, &f.kind, &f.state, &f.text, &f.note, &f.thumb, &f.asked) == nil {
 			out = append(out, f)
 		}
 	}
@@ -228,6 +237,17 @@ func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(nam
 // readNew looks inside every new file and names the ones the rules recognise. No AI, so it is quick.
 // Two files at a time when the laptop has room for it, because waiting for Windows to read a picture is most of the work.
 func (e *Engine) readNew() {
+	e.each(`state='new' AND twin=0 AND cloud=0`, func() bool { return !e.halt() }, func(f row) bool {
+		e.show("Reading", f.id, f.name)
+		e.readOne(f)
+		e.renameSure()
+		return true
+	})
+}
+
+// each does something with every file that matches, newest first. do reports whether that worked, which must also take
+// the file off the list; may is asked before each file.
+func (e *Engine) each(where string, may func() bool, do func(row) bool) {
 	lanes := 1
 	if free := sys.FreeRAMMB(); runtime.NumCPU() >= 4 && free > 1200 && !sys.OnBattery() {
 		lanes = extract.Lanes
@@ -237,7 +257,7 @@ func (e *Engine) readNew() {
 	take := func() (row, bool) {
 		mu.Lock()
 		defer mu.Unlock()
-		for _, f := range e.rows(`state='new' AND twin=0 AND cloud=0 ORDER BY mtime DESC,id LIMIT ?`, lanes) {
+		for _, f := range e.rows(where+` ORDER BY mtime DESC,id LIMIT ?`, len(taken)+1) {
 			if !taken[f.id] {
 				taken[f.id] = true
 				return f, true
@@ -250,17 +270,16 @@ func (e *Engine) readNew() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for !e.halt() {
+			for may() {
 				f, ok := take()
 				if !ok {
 					return
 				}
-				e.show("Reading", f.id, f.name)
-				e.readOne(f)
-				e.renameSure()
-				mu.Lock()
-				delete(taken, f.id)
-				mu.Unlock()
+				if do(f) {
+					mu.Lock()
+					delete(taken, f.id)
+					mu.Unlock()
+				}
 			}
 		}()
 	}
@@ -273,21 +292,38 @@ func (e *Engine) readOne(f row) {
 		e.plan(f, classify.CopyStem(s), "Took off the “copy” ending", "rules", true)
 		return
 	}
-	note := ""
+	v, note := e.open(&f)
+	e.learn(f, v)
+	r := e.identify(s, f.text)
+	switch {
+	case r.Score >= 72 && !classify.NeedsTitle(r.Type):
+		e.plan(f, classify.DocName(r), "It "+lowerFirst(r.Why), "rules", true)
+	case note != "":
+		e.stuck(f, note)
+	case letters(f.text) < 12 && len(f.thumb) == 0:
+		e.stuck(f, "There is nothing in it to read")
+	default:
+		e.exec(`UPDATE files SET state='wait',text=?,thumb=? WHERE id=? AND state='new'`, f.text, extract.Shrink(f.thumb, aiSide), f.id)
+	}
+}
+
+// open reads what is in a file into its row: the words and a picture. note says what went wrong.
+func (e *Engine) open(f *row) (v extract.View, note string) {
+	var err error
 	switch {
 	case f.kind == "image" || f.kind == "video":
-		text, pic, err := e.look(f.path, f.kind)
-		if err != nil {
+		if v, err = e.look(f.path, f.kind); err != nil {
 			note = "Windows could not open this " + map[string]string{"image": "picture", "video": "video"}[f.kind]
 		}
-		f.text, f.thumb = text, pic
+		f.text, f.thumb = v.Text, v.Pic
 	case extract.Readable[f.ext]:
 		text, err := e.read.Text(f.path, f.ext, 6000)
 		locked := err != nil && err.Error() == "password"
 		if f.ext == "pdf" && !locked { // the picture is for the list; its words matter when the PDF is a scan
-			seen, pic, lookErr := e.look(f.path, "pdf")
-			if f.thumb = pic; letters(text) < 12 {
-				text = seen
+			var lookErr error
+			v, lookErr = e.look(f.path, "pdf")
+			if f.thumb = v.Pic; letters(text) < 12 {
+				text = v.Text
 			}
 			if lookErr == nil {
 				err = nil
@@ -301,17 +337,7 @@ func (e *Engine) readOne(f row) {
 	default:
 		note = "Old format that Namakaran cannot read"
 	}
-	r := classify.Document(s, f.text)
-	switch {
-	case r.Score >= 72 && !classify.NeedsTitle(r.Type):
-		e.plan(f, classify.DocName(r), "It "+lowerFirst(r.Why), "rules", true)
-	case note != "":
-		e.stuck(f, note)
-	case letters(f.text) < 12 && len(f.thumb) == 0:
-		e.stuck(f, "There is nothing in it to read")
-	default:
-		e.exec(`UPDATE files SET state='wait',text=?,thumb=? WHERE id=? AND state='new'`, f.text, f.thumb, f.id)
-	}
+	return v, note
 }
 
 func lowerFirst(s string) string {
@@ -333,6 +359,7 @@ func letters(s string) (n int) {
 const (
 	needMB   = 900 // free memory wanted before the model is loaded; it uses about 1.2 GB, part of which Windows can take back
 	listSide = 240 // pixels kept for the list on screen
+	aiSide   = 384 // and for the AI that names a photo
 )
 
 // askAI names the files that the rules did not recognise, one at a time.
@@ -354,6 +381,9 @@ func (e *Engine) askAI() {
 			if sys.OnBattery() {
 				e.hold("battery")
 				return
+			}
+			if free := sys.FreeRAMMB(); free > 0 && free < needMB && !e.AI.Running() {
+				e.read.Rest()
 			}
 			if free := sys.FreeRAMMB(); free > 0 && free < needMB && !e.AI.Running() {
 				e.hold("memory")
@@ -383,6 +413,9 @@ func (e *Engine) askAI() {
 	}
 }
 
+// label finds a line such as "Name: Arjun Rao", which is on papers and hardly ever on signs.
+var label = regexp.MustCompile(`(?m)^[ \t]*\p{L}[\p{L} ./]{1,30}:[ \t]*[\p{L}\d]`)
+
 func (e *Engine) askOne(f row) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -394,9 +427,9 @@ func (e *Engine) askOne(f row) error {
 		}
 	}()
 	s := stem(f.name)
-	r := classify.Document(s, f.text)
+	r := e.identify(s, f.text)
 	enough := 40
-	if f.kind == "image" || f.kind == "video" { // a few words on a shop sign do not make a photo a document
+	if (f.kind == "image" || f.kind == "video") && !label.MatchString(f.text) { // a few words on a shop sign do not make a photo a document
 		enough = 120
 	}
 	if letters(f.text) >= enough {
@@ -418,12 +451,13 @@ func (e *Engine) askOne(f row) error {
 		if err != nil {
 			return err
 		}
-		if t = classify.CaptionName(t); t != "" && !classify.Unclear(t) {
-			day := classify.BestDate("", s, false)
-			if f.ext == "jpg" || f.ext == "jpeg" {
-				if at, err := time.Parse("2006:01:02 15:04:05", e.read.Taken(f.path)); err == nil && at.Year() > 1990 {
-					day = at.Format("2006-01-02")
-				}
+		who := e.namesIn(f.id)
+		if t = classify.CaptionName(t); t != "" && !classify.Unclear(t) || len(who) > 0 {
+			t = classify.WithPeople(t, who)
+			var day, town string
+			e.DB.QueryRow(`SELECT day,place FROM files WHERE id=?`, f.id).Scan(&day, &town)
+			if w := strings.Split(town, ", "); len(w) > 1 { // "Calangute, Goa, India"
+				t += " in " + strings.Join(w[:len(w)-1], " ")
 			}
 			e.plan(f, classify.TitleWithDate(t, day), "Named from what it shows", "ai", true)
 			return nil
@@ -443,7 +477,14 @@ func (e *Engine) plan(f row, name, why, source string, sure bool) {
 	if f.ext != "" {
 		name += filepath.Ext(f.name)
 	}
+	if f.asked && classify.Check(stem(f.name)) == classify.Good { // it had a proper name, so the person decides
+		sure = false
+	}
 	if freeName(filepath.Join(f.dir, name), f.path) == f.path { // already as good as it gets
+		if f.asked {
+			e.stuck(f, "Namakaran would give it the same name")
+			return
+		}
 		e.finish(f, `state='ok'`)
 		return
 	}
@@ -493,7 +534,7 @@ func (e *Engine) nameCopies() {
 
 // renameSure renames what Namakaran is sure about, in folders where the person asked for that.
 func (e *Engine) renameSure() {
-	r, err := e.DB.Query(`SELECT f.id FROM files f JOIN folders d ON d.id=f.root WHERE f.state='plan' AND f.sure=1 AND f.note='' AND d.auto=1 ORDER BY f.twin<>0,f.id`)
+	r, err := e.DB.Query(`SELECT f.id FROM files f LEFT JOIN folders d ON d.id=f.root WHERE f.state='plan' AND f.sure=1 AND f.note='' AND (d.auto=1 OR f.asked=1) ORDER BY f.twin<>0,f.id`)
 	if err != nil {
 		return
 	}
@@ -518,7 +559,7 @@ func (e *Engine) Setup() {
 		cancel()
 		return
 	}
-	e.prog.Cancel, e.prog.Got, e.prog.AIError = cancel, 0, ""
+	e.prog.Cancel, e.prog.Got, e.prog.Size, e.prog.AIError = cancel, 0, e.AI.Need(), ""
 	e.prog.Unlock()
 	go func() {
 		err := e.AI.Setup(ctx, func(n int64) { e.prog.Lock(); e.prog.Got = n; e.prog.Unlock() })
@@ -562,8 +603,11 @@ type Status struct {
 	Check   int    `json:"check"`
 	Copies  int    `json:"copies"`
 	Folders int    `json:"folders"`
+	Learn   int    `json:"learn"` // files that the search does not know completely yet
+	Wait    string `json:"wait"`  // why learning waits: battery, memory or error
 	AI      struct {
 		Ready   bool   `json:"ready"`
+		Sees    bool   `json:"sees"` // photo search and people
 		Loading bool   `json:"loading"`
 		Got     int64  `json:"got"`
 		Size    int64  `json:"size"`
@@ -574,8 +618,9 @@ type Status struct {
 // Status returns counts and progress.
 func (e *Engine) Status() Status {
 	s := Status{Busy: e.busy.Load()}
-	s.AI.Ready = e.ready()
+	s.AI.Ready, s.AI.Sees = e.ready(), e.sees()
 	var fresh int
+	e.DB.QueryRow(`SELECT COUNT(*) FROM files WHERE ` + e.unlearned()).Scan(&s.Learn)
 	e.DB.QueryRow(`SELECT COUNT(*),COALESCE(SUM(state IN ('new','wait') AND cloud=0),0),COALESCE(SUM(state='new' AND cloud=0),0),COALESCE(SUM(state IN ('plan','stuck')),0),COALESCE(SUM(twin<>0),0) FROM files`).
 		Scan(&s.Files, &s.Left, &fresh, &s.Check, &s.Copies)
 	e.DB.QueryRow(`SELECT COUNT(*) FROM moves WHERE state='done'`).Scan(&s.Renamed)
@@ -584,6 +629,7 @@ func (e *Engine) Status() Status {
 	defer e.prog.Unlock()
 	p := &e.prog
 	s.Phase, s.ID, s.File, s.Hold, s.Done, s.Last, s.Looks, s.New = p.Phase, p.ID, p.File, p.Hold, p.Done, p.Last, p.Looks, p.New
+	s.Wait = p.Wait
 	if e.paused.Load() {
 		s.Hold = "paused"
 	}
@@ -593,7 +639,10 @@ func (e *Engine) Status() Status {
 	case s.Busy && s.Phase == "Naming" && n >= 3:
 		s.Seconds = int(time.Since(p.Began).Seconds() / float64(n) * float64(s.Left))
 	}
-	s.AI.Loading, s.AI.Got, s.AI.Size, s.AI.Error = p.Cancel != nil, p.Got, setupBytes, p.AIError
+	s.AI.Loading, s.AI.Got, s.AI.Size, s.AI.Error = p.Cancel != nil, p.Got, p.Size, p.AIError
+	if p.Cancel == nil {
+		s.AI.Size = e.AI.Need()
+	}
 	return s
 }
 

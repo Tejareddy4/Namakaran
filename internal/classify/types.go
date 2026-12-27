@@ -1,6 +1,11 @@
 // Package classify decides what a document is, using word rules only. No AI, so it is instant.
 package classify
 
+import (
+	"maps"
+	"slices"
+)
+
 // Type is one kind of document.
 type Type struct {
 	Label   string   // used in the new name
@@ -51,7 +56,7 @@ var Types = []Type{
 	{Label: "Meeting Notes", Group: "Work/Meetings", Strong: []string{"minutes of the meeting", "minutes of meeting", "meeting minutes", "meeting notes", "committee meeting"}, Medium: []string{"action items", "agenda", "attendees"}, Weak: []string{"present", "next meeting", "discussed"}},
 	{Label: "Project Report", Group: "Work/Reports", Strong: []string{"project report", "bonafide record", "table of contents"}, Medium: []string{"executive summary", "literature survey", "abstract"}, Weak: []string{"conclusion", "methodology", "introduction"}},
 
-	{Label: "Marks Memo", Group: "Education/Marks", Strong: []string{"memorandum of marks", "marks memo", "memorandum of grades", "grade sheet", "statement of marks", "marks sheet", "marksheet"}, Medium: []string{"cgpa", "sgpa", "board of intermediate", "board of secondary education", "marks secured"}, Weak: []string{"semester", "hall ticket no", "credits", "grade", "roll no"}},
+	{Label: "Marks Memo", Group: "Education/Marks", Strong: []string{"memorandum of marks", "marks memo", "memorandum of grades", "grade sheet", "statement of marks", "marks sheet", "marksheet", "short memo", "long memo"}, Medium: []string{"cgpa", "sgpa", "board of intermediate", "board of secondary education", "marks secured"}, Weak: []string{"semester", "hall ticket no", "credits", "grade", "roll no"}},
 	{Label: "Degree Certificate", Group: "Education/Certificates", Strong: []string{"provisional certificate", "degree of bachelor", "consolidated memorandum", "transfer certificate", "bonafide certificate", "study certificate"}, Medium: []string{"has been conferred", "conduct certificate"}, Weak: []string{"university", "college"}},
 	{Label: "Hall Ticket", Group: "Education/Exams", Strong: []string{"admit card", "e admit card", "e call letter"}, Medium: []string{"hall ticket", "examination centre", "exam centre", "reporting time", "gate closing time", "exam city"}, Weak: []string{"candidate", "invigilator", "shift"}},
 	{Label: "Exam Application", Group: "Education/Exams", Strong: []string{"application form for the examination", "registration successful"}, Medium: []string{"application number", "registration number", "post applied", "recruitment board", "application fee"}, Weak: []string{"candidate", "category", "exam"}},
@@ -75,6 +80,9 @@ var Types = []Type{
 
 // Kind groups files by extension.
 func Kind(ext string) string { return kinds[ext] }
+
+// Endings lists every extension that Kind knows.
+func Endings() []string { return slices.Sorted(maps.Keys(kinds)) }
 
 var kinds = func() map[string]string {
 	m := map[string]string{}

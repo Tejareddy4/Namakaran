@@ -30,6 +30,10 @@ func Autostart() bool                 { return false }
 func SetAutostart(bool) error         { return nil }
 func MoveAutostart(string)            {}
 func Alert(string, string)            {}
+func Menu() bool                      { return false }
+func SetMenu(bool, []string) error    { return nil }
+func Turn(string) func()              { return func() {} }
+func SystemFolder(p string) bool      { return ProtectedFolder(p) == "That is a system folder." }
 func Ask(string, string) bool         { return false }
 func Others() []Copy                  { return nil }
 func Drives() []string                { return []string{"/"} }

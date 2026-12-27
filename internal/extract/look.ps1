@@ -29,7 +29,7 @@ function Get-Bitmap($stream, [int]$side) {
     Wait-Result ($d.GetSoftwareBitmapAsync('Bgra8', 'Premultiplied', $t, 'RespectExifOrientation', 'ColorManageToSRgb')) ([Windows.Graphics.Imaging.SoftwareBitmap])
 }
 function Save-Preview($stream, [string]$out) {
-    $b = Get-Bitmap $stream 384
+    $b = Get-Bitmap $stream 1024
     $m = New-Object Windows.Storage.Streams.InMemoryRandomAccessStream
     $e = Wait-Result ([Windows.Graphics.Imaging.BitmapEncoder]::CreateAsync([Windows.Graphics.Imaging.BitmapEncoder]::JpegEncoderId, $m)) ([Windows.Graphics.Imaging.BitmapEncoder])
     $e.SetSoftwareBitmap($b); Wait-Done ($e.FlushAsync()); $b.Dispose()
@@ -44,8 +44,18 @@ function Read-Words($stream) {
     ($r.Lines | ForEach-Object { $_.Text }) -join "`n"
 }
 
+# When and where a photo or video was taken, as far as the file says.
+function Read-Origin($file, $a) {
+    $names = [string[]]('System.Photo.DateTaken', 'System.Media.DateEncoded', 'System.GPS.LatitudeDecimal', 'System.GPS.LongitudeDecimal')
+    foreach ($p in (Wait-Result ($file.Properties.RetrievePropertiesAsync($names)) ([Collections.Generic.IDictionary[string, object]]))) {
+        if ($null -eq $p.Value) { continue }
+        if ($p.Key -like '*Latitude*') { $a.lat = $p.Value } elseif ($p.Key -like '*Longitude*') { $a.lon = $p.Value }
+        elseif ($p.Value.Year -gt 1990) { $a.day = $p.Value.LocalDateTime.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture) }
+    }
+}
+
 while ($null -ne ($line = [Console]::In.ReadLine())) {
-    $a = @{ text = ''; err = '' }
+    $a = @{ text = ''; err = ''; day = ''; lat = 0.0; lon = 0.0 }
     $s = $null
     try {
         $q = $line | ConvertFrom-Json
@@ -63,6 +73,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
         } else {
             $s = Wait-Result ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType])
         }
+        if ($q.kind -ne 'pdf') { try { Read-Origin $file $a } catch { } }
         $a.text = Read-Words $s
         $s.Seek(0)
         Save-Preview $s $q.out

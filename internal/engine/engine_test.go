@@ -64,16 +64,17 @@ func setup(t *testing.T, auto bool, files map[string]string) (*Engine, string) {
 	t.Cleanup(e.Close)
 	e.force.Store(true)
 	e.ready = func() bool { return true }
-	e.look = func(p, kind string) (string, []byte, error) {
+	e.sees = func() bool { return false }
+	e.look = func(p, kind string) (extract.View, error) {
 		b, err := os.ReadFile(p)
 		if err != nil || bytes.HasPrefix(b, []byte("broken")) {
-			return "", nil, errors.New("broken")
+			return extract.View{}, errors.New("broken")
 		}
 		text, ok := strings.CutPrefix(string(b), "text:")
 		if !ok {
 			text = ""
 		}
-		return text, pic, nil
+		return extract.View{Text: text, Pic: pic}, nil
 	}
 	e.see = func(context.Context, []byte) (string, error) {
 		id, _ := e.showing()
@@ -360,7 +361,7 @@ func TestLookAgain(t *testing.T) {
 	if l := e.List("check"); len(l) != 1 || l[0].State != "stuck" {
 		t.Fatalf("%+v", l)
 	}
-	e.look = func(string, string) (string, []byte, error) { return "", pic, nil } // it can be opened now
+	e.look = func(string, string) (extract.View, error) { return extract.View{Pic: pic}, nil } // it can be opened now
 	os.WriteFile(filepath.Join(in, "scan2.jpg"), []byte("shows:Blue bus"), 0o644)
 	os.Remove(filepath.Join(in, "Old trip.jpg"))
 	again, looks := e.Look()

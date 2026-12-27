@@ -97,7 +97,7 @@ func BestDate(text, stem string, monthly bool) string {
 		for k, w := range goodNear {
 			if strings.Contains(near, w) {
 				d.score += 7
-				if k > 3 { // the first few are the clearest
+				if k > 4 { // the first few are the clearest
 					d.score -= 2
 				}
 				break
@@ -175,7 +175,7 @@ const person = `((?:[A-Z][A-Za-z]*\.?[ \t]+){0,3}[A-Z][A-Za-z]{2,}(?:[ \t]+[A-Z]
 
 var (
 	rePerson  = regexp.MustCompile(`(?:certify that|certified that|presented to|awarded to)\s*:?\s*(?:(?:Mr|Ms|Mrs|Sri|Smt|Kum|Miss|Shri)\b\.?\s*/?\s*)*` + person)
-	reNameIs  = regexp.MustCompile(`(?im)^\s*(?:patient name|name of the (?:patient|candidate|student|employee)|patient|candidate(?:'s)? name|student name|employee name|passenger name|insured name|name)[ \t]*[:\-][ \t]*(?:(?:Mr|Ms|Mrs|Sri|Smt|Kum|Miss|Shri|Master|Baby)\b\.?[ \t]*)?((?:[A-Za-z]+\.?[ \t]?){1,4})`)
+	reNameIs  = regexp.MustCompile(`(?im)^\s*(?:patient name|name of the (?:patient|candidate|student|employee)|patient|candidate(?:'s)? name|student name|employee name|passenger name|insured name|name)[ \t]*[:\-][ \t]*(?:(?:Mr|Ms|Mrs|Sri|Smt|Kum|Miss|Shri|Master|Baby)\b\.?[ \t]*)?((?:[A-Za-z]+(?:-[A-Za-z]+)*\.?[ \t]?){1,4})`)
 	reSeller  = regexp.MustCompile(`(?im)^\s*(?:sold by|seller|supplier|from|vendor)[ \t]*[:\-][ \t]*([A-Za-z][A-Za-z0-9&.,' \-]{3,48})`)
 	rePaidTo  = regexp.MustCompile(`(?im)^\s*(?:paid|payment|sent|transferred) to[ \t]*:?[ \t]*\n?[ \t]*([A-Za-z][A-Za-z0-9&.,' \-]{2,48})`)
 	reNoTitle = regexp.MustCompile(`(?i)invoice|receipt|payment|paid|success|transaction|statement|date|page|gstin|original|duplicate|copy|phone|email|@|www|http|address|road|street|quotation|bill|order|payslip|salary|curriculum|resume|\bno\b|contact|mobile|certificate|report|government|department|:|\d{3}`)

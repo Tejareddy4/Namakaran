@@ -176,7 +176,8 @@ func (e *Engine) Title(ctx context.Context, file, text string) (string, error) {
 	return t, nil
 }
 
-const seePrompt = "Caption this picture in 3 to 6 simple words. Only name what is clearly visible. No names of people or places."
+// Told only "no names of people", the model still named faces after famous people. This wording stopped that, and it also gives the clothes.
+const seePrompt = "Caption this picture in 3 to 6 simple words. Only name what is clearly visible. For a person, say what they wear or do, never who they are."
 
 // See asks what a picture shows.
 func (e *Engine) See(ctx context.Context, jpeg []byte) (string, error) {

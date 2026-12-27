@@ -4,10 +4,13 @@ package sys
 
 import (
 	"errors"
+	"fmt"
+	"hash/crc32"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -186,6 +189,77 @@ func SetAutostart(on bool) error {
 		return err
 	}
 	return k.SetStringValue("Namakaran", `"`+exe+`" --background`)
+}
+
+const menuKey = `Software\Classes\SystemFileAssociations\.%s\shell\Namakaran`
+const menuFolderKey = `Software\Classes\Directory\shell\Namakaran`
+
+// Menu reports whether the right-click menu starts this copy of the app.
+func Menu() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, menuFolderKey+`\command`, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	defer k.Close()
+	v, _, _ := k.GetStringValue("")
+	exe, _ := os.Executable()
+	return strings.HasPrefix(strings.ToLower(v), strings.ToLower(`"`+exe+`"`))
+}
+
+// SetMenu adds Namakaran to the right-click menu of folders and of files with these endings, or takes it out.
+func SetMenu(on bool, endings []string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	keys := map[string][2]string{menuFolderKey: {"Name the files in here with Namakaran", `--folder "%1"`}}
+	for _, x := range endings {
+		keys[fmt.Sprintf(menuKey, x)] = [2]string{"Rename with Namakaran", `--name "%1"`}
+	}
+	for path, v := range keys {
+		if !on {
+			registry.DeleteKey(registry.CURRENT_USER, path+`\command`)
+			if err := registry.DeleteKey(registry.CURRENT_USER, path); err != nil && !errors.Is(err, registry.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		for sub, values := range map[string]map[string]string{
+			"":         {"": v[0], "Icon": `"` + exe + `"`, "MultiSelectModel": "Player"}, // Player: also for more than 15 files at once
+			`\command`: {"": `"` + exe + `" ` + v[1]},
+		} {
+			k, _, err := registry.CreateKey(registry.CURRENT_USER, path+sub, registry.SET_VALUE)
+			if err != nil {
+				return err
+			}
+			for name, text := range values {
+				err = errors.Join(err, k.SetStringValue(name, text))
+			}
+			k.Close()
+			if err != nil {
+				return err
+			}
+		}
+	}
+	shell32.NewProc("SHChangeNotify").Call(0x08000000, 0, 0, 0) // file associations changed
+	return nil
+}
+
+// Turn waits until no other start of the app with the same name is under way. Selecting many files and choosing Rename
+// starts the app once for each of them. The caller must call done on the same goroutine.
+func Turn(name string) (done func()) {
+	n, _ := windows.UTF16PtrFromString(`Local\Namakaran-` + fmt.Sprintf("%x", crc32.ChecksumIEEE([]byte(name))))
+	runtime.LockOSThread() // a mutex belongs to a thread
+	h, err := windows.CreateMutex(nil, false, n)
+	if err != nil && h == 0 {
+		return runtime.UnlockOSThread
+	}
+	windows.WaitForSingleObject(h, 30000)
+	return func() {
+		windows.ReleaseMutex(h)
+		windows.CloseHandle(h)
+		runtime.UnlockOSThread()
+	}
 }
 
 // MoveAutostart replaces a "start with Windows" entry left by an older name of the app.
@@ -372,14 +446,22 @@ func MoveNoReplace(src, dst string) error {
 
 func IsOtherDrive(err error) bool { return errors.Is(err, windows.ERROR_NOT_SAME_DEVICE) }
 
+// SystemFolder reports whether a path belongs to Windows or to a program.
+func SystemFolder(p string) bool {
+	for _, env := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"} {
+		if d := os.Getenv(env); d != "" && Inside(p, d) {
+			return true
+		}
+	}
+	return false
+}
+
 func ProtectedFolder(p string) string {
 	if v := filepath.VolumeName(p); len(PathKey(p)) <= len(v)+1 {
 		return "Choose a folder, not the whole drive."
 	}
-	for _, env := range []string{"SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData", "APPDATA", "LOCALAPPDATA"} {
-		if d := os.Getenv(env); d != "" && Inside(p, d) {
-			return "That folder belongs to Windows or your programs."
-		}
+	if SystemFolder(p) {
+		return "That folder belongs to Windows or your programs."
 	}
 	if h, _ := os.UserHomeDir(); h != "" && Inside(h, p) {
 		return "Choose a folder inside your user folder, such as Downloads."

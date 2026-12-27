@@ -2,6 +2,11 @@ Namakaran includes the open-source libraries below.
 
 The local AI is not part of the app. When you press Download, Namakaran fetches it from its makers:
 llama.cpp (MIT licence, https://github.com/ggml-org/llama.cpp) and Qwen3.5-0.8B (Apache License 2.0, https://huggingface.co/Qwen/Qwen3.5-0.8B; converted by unsloth).
+For the search by what a photo shows, and for people: ONNX Runtime (MIT licence, https://github.com/microsoft/onnxruntime), CLIP ViT-B/32 by OpenAI (MIT licence,
+https://github.com/openai/CLIP; converted by Xenova), YuNet (MIT licence, https://huggingface.co/opencv/face_detection_yunet) and SFace (Apache License 2.0,
+https://huggingface.co/opencv/face_recognition_sface). On a computer without it, also Microsoft's Visual C++ runtime, as published by Microsoft on PyPI (msvc-runtime).
+
+The names of towns come from GeoNames (https://www.geonames.org), under the Creative Commons Attribution 4.0 licence. The list was shortened for this app.
 
 ======================================================================
 Go standard library 

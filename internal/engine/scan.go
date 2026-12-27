@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"io"
 	"io/fs"
 	"os"
@@ -34,6 +35,16 @@ func renames(ext string) bool {
 		return true
 	}
 	return false
+}
+
+// Endings lists the file types of renames, for the right-click menu.
+func Endings() (out []string) {
+	for _, x := range classify.Endings() {
+		if renames(x) {
+			out = append(out, x)
+		}
+	}
+	return
 }
 
 func extOf(name string) string {
@@ -99,7 +110,7 @@ func (e *Engine) walk(root Folder, fn func(seenFile)) {
 // It compares in memory, so a look at folders where nothing changed writes nothing.
 func (e *Engine) scan() (fresh int) {
 	index := map[string]known{} // ponytail: about 200 bytes a file while it runs; go folder by folder if someone watches millions
-	r, err := e.DB.Query(`SELECT key,id,size,mtime,root,cloud FROM files`)
+	r, err := e.DB.Query(`SELECT key,id,size,mtime,root,cloud FROM files WHERE root<>0`)
 	if err != nil {
 		return 0
 	}
@@ -136,6 +147,13 @@ func (e *Engine) scan() (fresh int) {
 		})
 	}
 	fresh += e.saveSeen(chunk)
+	for _, f := range e.rows(`root=0`) { // right-clicked files outside the watched folders
+		if _, err := os.Lstat(f.path); errors.Is(err, fs.ErrNotExist) {
+			if _, err := os.Stat(filepath.VolumeName(f.path) + string(filepath.Separator)); err == nil {
+				e.exec(`DELETE FROM files WHERE id=?`, f.id)
+			}
+		}
+	}
 	if !e.stopped() {
 		e.forget(index, away)
 	}
@@ -157,7 +175,7 @@ func (e *Engine) saveSeen(list []seenFile) (fresh int) {
 	find, _ := tx.Prepare(`SELECT id,size,mtime FROM files WHERE key=?`)
 	same, _ := tx.Prepare(`UPDATE files SET root=?,cloud=? WHERE id=?`)
 	// New contents are read again, but a file that was already renamed, or that the person wants left alone, stays that way.
-	again, _ := tx.Prepare(`UPDATE files SET size=?,mtime=?,root=?,cloud=?,part='',full='',twin=0,note='',text='',state=CASE WHEN state IN ('plan','stuck','wait') THEN 'new' ELSE state END WHERE id=?`)
+	again, _ := tx.Prepare(`UPDATE files SET size=?,mtime=?,root=?,cloud=?,part='',full='',twin=0,note='',text='',study=0,state=CASE WHEN state IN ('plan','stuck','wait') THEN 'new' ELSE state END WHERE id=?`)
 	add, _ := tx.Prepare(`INSERT INTO files(path,key,root,dir,name,ext,kind,size,mtime,cloud,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
 	for _, st := range []*sql.Stmt{find, same, again, add} {
 		if st == nil {

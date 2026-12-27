@@ -321,6 +321,7 @@ Section "Uninstall"
   Call un.CloseApp
   Call un.CloseWindow
   !insertmacro Say "Removing the app"
+  ExecWait '"$INSTDIR\Namakaran.exe" --no-menu' ; it knows every file type that it added to the right-click menu
   Delete "$INSTDIR\Namakaran.exe"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\THIRD_PARTY.txt"
@@ -345,6 +346,7 @@ Section "Uninstall"
     Delete "$0\ai\Qwen3.5-0.8B-mmproj-F16.gguf.part"
     Delete "$0\ai\engine-b13689.zip.part"
     RMDir /r "$0\ai\engine-b13689"
+    RMDir /r "$0\ai\search-1"
     RMDir "$0\ai"
   ${EndIf}
   ${If} $DropRecords = 1

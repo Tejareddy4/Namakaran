@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -18,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"beeruva/internal/engine"
@@ -39,6 +42,7 @@ type Server struct {
 	mu      sync.Mutex
 	tickets map[string]time.Time // one-time keys used to open the window
 	static  http.HandlerFunc
+	telling atomic.Bool
 }
 
 var types = map[string]string{"": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png"}
@@ -62,17 +66,20 @@ func (s *Server) Start(port int) (int, error) {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /open", s.open)
-	another := func(fn func()) http.HandlerFunc { // calls from a second launch of the app
+	another := func(fn func(path string)) http.HandlerFunc { // calls from a second launch of the app
 		return func(w http.ResponseWriter, r *http.Request) {
 			if !equal(r.Header.Get("X-Beeruva"), s.Secret) {
 				http.Error(w, "no", http.StatusForbidden)
 				return
 			}
-			fn()
+			path, _ := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+			fn(string(path))
 		}
 	}
-	mux.HandleFunc("POST /show", another(func() { sys.OpenUI(s.Link()) }))
-	mux.HandleFunc("POST /stop", another(s.quitSoon))
+	mux.HandleFunc("POST /show", another(func(string) { sys.OpenUI(s.Link()) }))
+	mux.HandleFunc("POST /stop", another(func(string) { s.quitSoon() }))
+	mux.HandleFunc("POST /name", another(s.Name))
+	mux.HandleFunc("POST /folder", another(s.Folder))
 	api := http.NewServeMux()
 	s.routes(api)
 	api.Handle("GET /", s.static)
@@ -89,6 +96,22 @@ func (s *Server) Link() string {
 	s.tickets[t] = time.Now().Add(2 * time.Minute)
 	s.mu.Unlock()
 	return fmt.Sprintf("http://127.0.0.1:%d/open?k=%s", s.port, t)
+}
+
+// Show opens the screen on one of its views.
+func (s *Server) Show(view string) { sys.OpenUI(s.Link() + "&view=" + view) }
+
+// Folder opens the screen to add a folder.
+func (s *Server) Folder(path string) { sys.OpenUI(s.Link() + "&folder=" + url.QueryEscape(path)) }
+
+// Name gives a file that was right-clicked a new name.
+func (s *Server) Name(path string) {
+	if !s.E.Ask([]string{path}) && s.telling.CompareAndSwap(false, true) { // one message, also when many files were selected
+		go func() {
+			sys.Alert("Namakaran", "Namakaran cannot rename this:\n\n"+path+"\n\nIt renames photos, videos, PDFs and Office documents, but not inside the folders of Windows and of programs.")
+			s.telling.Store(false)
+		}()
+	}
 }
 
 func equal(a, b string) bool { return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1 }
@@ -171,6 +194,7 @@ type input struct {
 	Batch int64         `json:"batch"`
 	Files []engine.Want `json:"files"`
 	Path  string        `json:"path"`
+	Name  string        `json:"name"`
 	On    bool          `json:"on"`
 	Deep  bool          `json:"deep"`
 	Auto  bool          `json:"auto"`
@@ -201,17 +225,51 @@ func (s *Server) routes(m *http.ServeMux) {
 	})
 	get("/api/browse", func(r *http.Request) any { return browse(r.URL.Query().Get("path")) })
 	get("/api/settings", func(*http.Request) any {
-		return map[string]any{"folders": e.Folders(), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir, "canRemove": uninstaller() != ""}
+		return map[string]any{"folders": e.Folders(), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir, "canRemove": Uninstaller() != "",
+			"menu": sys.Menu(), "faces": e.Get("faces") != "off", "kinds": e.Kinds()}
 	})
-	m.HandleFunc("GET /api/thumb", func(w http.ResponseWriter, r *http.Request) {
-		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
-		b := e.Thumb(id)
-		if len(b) == 0 {
-			http.NotFound(w, r)
-			return
+	number := func(r *http.Request, k string) int64 {
+		n, _ := strconv.ParseInt(r.URL.Query().Get(k), 10, 64)
+		return n
+	}
+	for path, fn := range map[string]func(int64) []byte{"/api/thumb": e.Thumb, "/api/pic": e.Pic, "/api/face": e.Face} {
+		m.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
+			b := fn(number(r, "id"))
+			if len(b) == 0 {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "image/jpeg")
+			w.Write(b)
+		})
+	}
+	get("/api/search", func(r *http.Request) any {
+		q := r.URL.Query()
+		l := e.Search(q.Get("q"), q.Get("kind"), number(r, "who"))
+		return map[string]any{"total": len(l), "files": l[:min(len(l), max(120, int(number(r, "most"))))]}
+	})
+	get("/api/overview", func(*http.Request) any { return e.Overview() })
+	m.HandleFunc("GET /api/file", func(w http.ResponseWriter, r *http.Request) {
+		d, err := e.File(number(r, "id"))
+		send(w, d, err)
+	})
+	post(m, "/api/warm", func(input) (any, error) { e.Warm(); return nil, nil })
+	post(m, "/api/person", func(in input) (any, error) { return nil, e.NamePerson(in.ID, in.Name) })
+	post(m, "/api/person/hide", func(in input) (any, error) { return nil, e.HidePerson(in.ID) })
+	post(m, "/api/person/not", func(in input) (any, error) { return nil, e.NotThem(in.ID) }) // the id of the face
+	post(m, "/api/faces", func(in input) (any, error) { return nil, e.Faces(in.On) })
+	post(m, "/api/teach", func(in input) (any, error) {
+		n, err := e.Teach(in.ID, in.Name)
+		return map[string]int{"others": n}, err
+	})
+	post(m, "/api/teach/remove", func(in input) (any, error) { return nil, e.Unteach(in.ID) })
+	post(m, "/api/menu", func(in input) (any, error) {
+		v := "off"
+		if in.On {
+			v = s.Version
 		}
-		w.Header().Set("Content-Type", "image/jpeg")
-		w.Write(b)
+		e.Set("menu", v)
+		return nil, sys.SetMenu(in.On, engine.Endings())
 	})
 
 	post(m, "/api/scan", func(input) (any, error) {
@@ -237,7 +295,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	post(m, "/api/autostart", func(in input) (any, error) { return nil, sys.SetAutostart(in.On) })
 	post(m, "/api/quit", func(input) (any, error) { s.quitSoon(); return nil, nil })
 	post(m, "/api/remove", func(input) (any, error) { // it asks first, and closes this app itself
-		if exec.Command(uninstaller()).Start() != nil {
+		if exec.Command(Uninstaller()).Start() != nil {
 			return nil, fmt.Errorf("the uninstaller did not start. Open Windows Settings, then Apps, and remove Namakaran there")
 		}
 		return nil, nil
@@ -260,8 +318,8 @@ func (s *Server) routes(m *http.ServeMux) {
 	}
 }
 
-// uninstaller returns the program that removes this app, or nothing for a copy that was only unpacked.
-func uninstaller() string {
+// Uninstaller returns the program that removes this app, or nothing for a copy that was only unpacked.
+func Uninstaller() string {
 	exe, _ := os.Executable()
 	p := filepath.Join(filepath.Dir(exe), "Uninstall.exe")
 	if _, err := os.Stat(p); err != nil {

@@ -161,6 +161,18 @@ s = b.ask("settings")
 check("new version runs", s["version"] == new, str(s))
 check("the folder came along, and asks before renaming", [f["path"].lower() for f in s["folders"]] == [str(inbox).lower()] and not s["folders"][0]["auto"], str(s))
 h = b.ask("history")
+MENU = r"Software\Classes\SystemFileAssociations\.pdf\shell\Namakaran\command"
+check("it is in the right-click menu", str(home).lower() in (value(MENU, "") or "").lower(), str(value(MENU, "")))
+card = work / "elsewhere" / "scan 7.txt"
+card.parent.mkdir()
+card.write_text("Tax Invoice\nSold By: Godavari Traders\nInvoice No: 7\nInvoice Date: 05/12/2026\n")
+picks = [card.with_name(f"scan {i}.txt") for i in (8, 9)]
+for i, p in enumerate(picks):
+    p.write_text(card.read_text().replace("Godavari", ["Krishna", "Penna"][i]))
+for p in [card, *picks]:  # several files selected: Windows starts the app once for each
+    subprocess.Popen([home, "--name", str(p)])
+check("right-clicked files get their names", wait(lambda: sorted(p.name for p in card.parent.iterdir()) == [f"{n} Traders Invoice 2026-12-05.txt" for n in ("Godavari", "Krishna", "Penna")], 60), str(list(card.parent.iterdir())))
+check("and are found by a search", [f["name"] for f in b.ask("search?q=krishna+invoice")["files"]] == ["Krishna Traders Invoice 2026-12-05.txt"])
 check("the history came along", len(h) == 1 and h[0]["old"] == "document (3).txt", str(h))
 u = b.ask("undo", {"ids": [m["id"] for m in h]})
 check("an old move can be undone", u["done"] == 1 and (inbox / "document (3).txt").read_text() == bill, str(u))
@@ -215,6 +227,7 @@ press("Namakaran Uninstall", "Remove")
 press("Namakaran Uninstall", "Close")
 check("the app is gone", wait(lambda: not home.parent.exists(), 20) and running() == 0)
 check("Windows no longer lists it", value(UNINSTALL, "DisplayVersion") is None)
+check("the right-click menu is clean", value(MENU, "") is None)
 check("the AI is gone", not model.parent.exists())
 check("records and files stay", (data / "index.db").exists() and (inbox / "document (3).txt").exists())
 

@@ -8,17 +8,24 @@ import (
 	"runtime/debug"
 	"time"
 
+	"beeruva/internal/place"
 	"beeruva/internal/sys"
+	"beeruva/internal/vision"
 )
 
 type request struct {
-	Op, Path, Ext string
+	Op, Path, Ext string // for "photo" and "words", Path is the folder with the models
+	Text          string `json:",omitempty"`
 	Max           int
+	Lat, Lon      float64 `json:",omitempty"`
+	Pic           []byte  `json:",omitempty"` // a JPEG
+	Page          bool    `json:",omitempty"` // it is a page of a document
 }
 
 type reply struct {
-	Text string `json:",omitempty"`
-	Err  string `json:",omitempty"`
+	Text  string       `json:",omitempty"`
+	Err   string       `json:",omitempty"`
+	Sight vision.Sight `json:",omitzero"`
 }
 
 // RunWorker answers requests on standard input until it closes.
@@ -35,6 +42,7 @@ func RunWorker() {
 			}
 		}
 	}()
+	var models vision.Models
 	in := bufio.NewReader(os.Stdin)
 	out := json.NewEncoder(os.Stdout)
 	for {
@@ -54,9 +62,14 @@ func RunWorker() {
 				}
 			}()
 			var err error
-			if q.Op == "taken" {
-				a.Text = taken(q.Path)
-			} else {
+			switch models.Dir = q.Path; q.Op {
+			case "place":
+				a.Text = place.Name(q.Lat, q.Lon)
+			case "photo":
+				a.Sight, err = models.Photo(q.Pic, q.Page)
+			case "words":
+				a.Sight.Print, err = models.Words(q.Text)
+			default:
 				a.Text, err = Text(q.Path, q.Ext, q.Max)
 			}
 			if err != nil {

@@ -20,6 +20,7 @@ import (
 	"golang.org/x/image/draw"
 
 	"beeruva/internal/sys"
+	"beeruva/internal/vision"
 )
 
 //go:embed look.ps1
@@ -29,6 +30,7 @@ var lookScript []byte
 type proc struct {
 	command func() (*exec.Cmd, error)
 	limit   time.Duration // longest wait for one answer
+	idle    time.Duration // it closes after this time without questions
 
 	mu    sync.Mutex
 	cmd   *exec.Cmd
@@ -129,7 +131,7 @@ func (p *proc) ask(q, a any) error {
 		p.stop()
 		return errors.New("took too long to read")
 	}
-	p.timer = time.AfterFunc(20*time.Second, p.close)
+	p.timer = time.AfterFunc(p.idle, p.close)
 	return nil
 }
 
@@ -138,11 +140,13 @@ type Reader struct {
 	dir        string
 	count      atomic.Int64
 	text, eyes pool
+	mind       proc // the models that look at photos
+	models     string
 }
 
-// NewReader keeps its script and small previews in dir.
-func NewReader(dir string) *Reader {
-	r := &Reader{dir: dir}
+// NewReader keeps its script and small previews in dir. The models for photo search are in the folder models.
+func NewReader(dir, models string) *Reader {
+	r := &Reader{dir: dir, models: models}
 	left, _ := filepath.Glob(filepath.Join(dir, "preview*.jpg")) // after a crash
 	for _, f := range left {
 		os.Remove(f)
@@ -151,13 +155,16 @@ func NewReader(dir string) *Reader {
 		f := filepath.Join(dir, "look.ps1")
 		return f, os.WriteFile(f, lookScript, 0o600)
 	})
+	worker := func() (*exec.Cmd, error) {
+		exe, err := os.Executable()
+		return exec.Command(exe, "worker"), err
+	}
+	r.mind.command, r.mind.limit, r.mind.idle = worker, time.Minute, 90*time.Second
 	for i := range Lanes {
 		text, eyes := &r.text[i], &r.eyes[i]
+		text.idle, eyes.idle = 20*time.Second, 20*time.Second
 		text.limit, eyes.limit = time.Minute, 2*time.Minute // generous: on a busy laptop other programs go first
-		text.command = func() (*exec.Cmd, error) {
-			exe, err := os.Executable()
-			return exec.Command(exe, "worker"), err
-		}
+		text.command = worker
 		eyes.command = func() (*exec.Cmd, error) {
 			f, err := script()
 			return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", f), err
@@ -167,7 +174,10 @@ func NewReader(dir string) *Reader {
 }
 
 // Close stops the helpers.
-func (r *Reader) Close() { r.text.close(); r.eyes.close() }
+func (r *Reader) Close() { r.text.close(); r.eyes.close(); r.mind.close() }
+
+// Rest frees the memory of the models that look at photos.
+func (r *Reader) Rest() { r.mind.close() }
 
 // Text reads a document's own text.
 func (r *Reader) Text(path, ext string, max int) (string, error) {
@@ -179,26 +189,61 @@ func (r *Reader) Text(path, ext string, max int) (string, error) {
 	return a.Text, err
 }
 
-// Taken returns the camera's date of a JPEG photo as "2006:01:02 15:04:05", or nothing.
-func (r *Reader) Taken(path string) string {
+// Place names the town at a position, or nothing.
+func (r *Reader) Place(lat, lon float64) string {
 	var a reply
-	r.text.ask(request{Op: "taken", Path: path}, &a)
+	r.text.ask(request{Op: "place", Lat: lat, Lon: lon}, &a)
 	return a.Text
 }
 
-// Look returns the words Windows can read in a picture, a PDF's first page or a video, and a small JPEG preview.
-func (r *Reader) Look(path, kind string) (text string, preview []byte, err error) {
+func (r *Reader) think(q request) (vision.Sight, error) {
+	r.mind.mu.Lock()
+	defer r.mind.mu.Unlock()
+	var a reply
+	q.Path = r.models
+	err := r.mind.ask(q, &a)
+	if err == nil && a.Err != "" {
+		err = errors.New(a.Err)
+	}
+	return a.Sight, err
+}
+
+// Photo finds what a picture shows and the faces in it. A page of a document is only searched for faces.
+func (r *Reader) Photo(jpeg []byte, page bool) (vision.Sight, error) {
+	return r.think(request{Op: "photo", Pic: jpeg, Page: page})
+}
+
+// Words turns a description into a fingerprint to compare with those of photos.
+func (r *Reader) Words(text string) ([]byte, error) {
+	s, err := r.think(request{Op: "words", Text: text})
+	return s.Print, err
+}
+
+// View is what Windows can tell about a picture, a PDF's first page or a video.
+type View struct {
+	Text     string  // the words in it
+	Pic      []byte  // a JPEG of at most 1024 pixels
+	Day      string  // when it was taken, such as 2026-04-12
+	Lat, Lon float64 // where it was taken; both 0 when unknown
+}
+
+// Look reads a picture, a PDF's first page or a video.
+func (r *Reader) Look(path, kind string) (v View, err error) {
 	out := filepath.Join(r.dir, fmt.Sprintf("preview%d.jpg", r.count.Add(1)))
 	defer os.Remove(out)
-	var a struct{ Text, Err string }
+	var a struct {
+		View
+		Err string
+	}
 	if err := r.eyes.ask(map[string]string{"path": path, "kind": kind, "out": out}, &a); err != nil {
-		return "", nil, err
+		return v, err
 	}
 	if a.Err != "" {
-		return "", nil, errors.New(a.Err)
+		return v, errors.New(a.Err)
 	}
-	preview, err = os.ReadFile(out)
-	return clean(a.Text), preview, err
+	a.Pic, err = os.ReadFile(out)
+	a.Text = clean(a.Text)
+	return a.View, err
 }
 
 // Shrink makes a preview small enough to keep for the list on screen.

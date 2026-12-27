@@ -1,9 +1,10 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const main = $('#main');
+const start = new URLSearchParams(location.search); // a view or a folder, when the right-click menu opened this window
 history.replaceState(null, '', '/'); // the key in the address works once; a reload must not ask with it again
 
-let view = 'renamed'; // renamed, check, copies, folders or settings
+let view = start.get('view') || 'search'; // search, renamed, check, copies, folders or settings
 let status = {};
 let seen = '';        // the counts the current list was drawn with
 let offline = false;
@@ -71,6 +72,7 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /* ---------- menu ---------- */
 const MENU = [
+  ['search', 'search', 'Search', () => 0],
   ['renamed', 'ready', 'Renamed', s => s.renamed],
   ['check', 'check', 'To check', s => s.check],
   ['copies', 'copies', 'Copies', s => s.copies],
@@ -132,7 +134,7 @@ function drawUpdates(card) {
 let nowKey = '';
 function now() {
   const s = status, box = $('#now'), ai = s.ai;
-  box.hidden = !s.folders;
+  box.hidden = !s.folders && !s.files;
   if (box.hidden) return;
   const total = s.done + s.left, waiting = s.left > 0;
   let kind = 'idle', title = '', text = '', actions = [];
@@ -149,11 +151,15 @@ function now() {
     actions = [() => btn('Stop', 'close', guard(async () => { await post('ai/cancel'); await poll(); }))];
   } else if (s.busy || looking) {
     kind = 'work';
-    title = !s.busy || s.phase === 'Looking for files' ? 'Looking for files' : `${s.phase || 'Working'} ${num(Math.min(s.done + 1, total) || 1)} of ${num(total || 1)}`;
+    title = !s.busy || s.phase === 'Looking for files' ? 'Looking for files' : s.phase === 'Learning' ? `Getting to know ${files(s.learn)} for the search` : `${s.phase || 'Working'} ${num(Math.min(s.done + 1, total) || 1)} of ${num(total || 1)}`;
     text = s.file; actions = [() => s.busy && pause()];
   } else if (s.hold === 'ai') {
     kind = 'ask'; title = `${files(s.left)} need${s.left === 1 ? 's' : ''} the local AI`;
-    text = ai.error || 'It looks at photos, videos and letters, and gives them a name. It runs on this laptop, so your files never leave it. One free download, then no internet needed.';
+    text = ai.error || 'It looks at photos, videos and letters, and gives them a name. It runs on this laptop, so your files never leave it. It also finds photos by what they show. One free download, then no internet needed.';
+    actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' }), again];
+  } else if (!ai.sees && s.files) {
+    kind = 'ask'; title = 'Search photos like in Google Photos';
+    text = ai.error || 'Find “beach” or “dog”, and name a person once to see all their photos. It runs on this laptop, so no photo leaves it. One free download.';
     actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' }), again];
   } else if (s.hold === 'battery') {
     kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Namakaran waits.`; actions = [again, force];
@@ -164,6 +170,7 @@ function now() {
   } else {
     title = s.check ? `${files(s.check)} to check` : s.files ? 'Every name is clear' : 'No photos, videos or documents here yet';
     text = (s.check ? 'Namakaran has done the rest.' : 'New files are named soon after they arrive.') + (s.last ? ` Last look: ${when(s.last)}.` : '');
+    if (s.learn) text = `The search does not know ${files(s.learn)} yet. ` + ({ battery: 'It carries on when the charger is in.', memory: 'It carries on when more memory is free.' }[s.wait] || 'It carries on soon.');
     actions = [() => s.check > 0 && view !== 'check' && btn('See names', 'check', () => go('check'), { class: 'btn main' }), again];
   }
 
@@ -182,7 +189,7 @@ function now() {
   const bar = box.querySelector('progress');
   if (bar) {
     if (kind === 'load') { bar.max = ai.size; bar.value = ai.got; }
-    else if (total && s.busy && s.phase !== 'Looking for files') { bar.max = total; bar.value = s.done; }
+    else if (total && s.busy && s.phase !== 'Looking for files' && s.phase !== 'Learning') { bar.max = total; bar.value = s.done; }
     else bar.removeAttribute('value');
   }
   const pic = box.querySelector('.pic'), src = kind === 'work' && s.phase === 'Naming' && s.id ? '/api/thumb?id=' + s.id : '';
@@ -258,6 +265,114 @@ function result(o, verb, undo) {
 }
 const undoMoves = guard(async body => { toast('Putting old names back…'); result(await post('undo', body), 'Old name back on'); await refresh(); });
 
+/* ---------- search ---------- */
+const KINDS = [['', 'All'], ['photo', 'Photos'], ['video', 'Videos'], ['document', 'Documents']];
+const find = { q: '', kind: '', who: null, most: 0 }; // who is a person without a name, or the one that was clicked
+const dayOf = d => /^\d{4}-\d\d-\d\d$/.test(d) ? new Date(d + 'T12:00').toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : /^\d{4}-\d\d$/.test(d) ? new Date(d + '-15T12:00').toLocaleDateString('en-IN', { month: 'long', year: 'numeric' }) : d;
+const valid = f => f.till && (f.since ? `Valid ${dayOf(f.since)} to ${dayOf(f.till)}` : `Valid till ${dayOf(f.till)}`);
+const over = f => f.till && f.till < new Date().toISOString().slice(0, f.till.length);
+let findTimer, findTurn = 0;
+function searchNow(v, now) {
+  Object.assign(find, { most: 0 }, v);
+  const box = $('#q');
+  if (box && box.value !== find.q) box.value = find.q;
+  clearTimeout(findTimer);
+  findTimer = setTimeout(render, now ? 0 : 250);
+}
+async function search() {
+  const body = frame('Search', '');
+  if (!$('#q')) {
+    const box = h('input', { id: 'q', type: 'search', value: find.q, placeholder: 'A name, a place, a paper, or what a photo shows', 'aria-label': 'Search', spellcheck: 'false', autocomplete: 'off', autofocus: true,
+      onfocus: () => post('warm').catch(() => {}), oninput: () => searchNow({ q: box.value }), onkeydown: e => { if (e.key === 'Escape') searchNow({ q: '', who: null }, true); } });
+    put(body, h('div', { class: 'find' }, h('label', { class: 'plate big' }, icon('search'), box),
+      h('div', { class: 'chips', role: 'group', 'aria-label': 'Kind of file' }, KINDS.map(([k, name]) => h('button', { type: 'button', class: 'chip', 'data-kind': k, onclick: () => searchNow({ kind: k }, true) }, name)))),
+    h('div', { id: 'offers' }), h('p', { id: 'said', class: 'said', role: 'status' }), h('div', { id: 'found' }));
+    box.focus();
+  }
+  for (const c of body.querySelectorAll('[data-kind]')) c.setAttribute('aria-pressed', String(c.dataset.kind === find.kind));
+  const turn = ++findTurn, idle = !find.q.trim() && !find.who;
+  const [r, all] = await Promise.all([get('search?' + new URLSearchParams({ q: find.q, kind: find.kind, who: find.who?.id || 0, most: find.most })), get('overview')]);
+  if (view !== 'search' || turn !== findTurn) return; // typed on since
+  offers(all, idle);
+  const said = $('#said'), learn = status.learn ? ` ${files(status.learn)} still to get to know.` : '';
+  said.textContent = idle ? '' : (r.total ? files(r.total) : 'Nothing found.') + learn;
+  const words = r.files.filter(f => !f.alike), looks = r.files.filter(f => f.alike);
+  const parts = [['words', idle ? 'Newest files' : looks.length ? 'By name, words and people' : '', words], ['looks', 'Photos that look like it, best match first', looks]].filter(p => p[2].length);
+  if (!parts.length) {
+    return keyed($('#found'), [idle], () => 'none' + idle, () => idle ? empty('search', 'No files yet', 'Add a folder, and its photos, videos and documents show up here.')
+      : empty('search', 'Nothing fits', status.ai?.sees ? 'Try fewer words, or a word that is printed in the paper.' : 'Try fewer words. To find photos by what they show, download the local AI above.'));
+  }
+  keyed($('#found'), parts.map(p => ({ id: p[0], name: p[1] })), p => p.id, p => h('section', { class: 'group' }, p.name && h('header', {}, h('h3', {}, p.name)), h('div', { class: 'tiles' })));
+  for (const [id, , list] of parts) keyed($('#found').querySelector(`[data-key="${id}"] .tiles`), list, f => f.id, tile);
+  if (r.total > r.files.length) $('#found').lastChild.after(h('div', { class: 'more', 'data-key': 'more' }, btn('Show more', null, () => searchNow({ most: r.files.length + 240 }, true))));
+}
+function tile(f) {
+  const line = valid(f) || [f.day && dayOf(f.day), f.place.split(', ')[0]].filter(Boolean).join(', ') || base(f.dir);
+  return h('button', { type: 'button', class: 'tile', title: f.name, onclick: () => details(f.id) },
+    h('span', { class: f.type || f.kind === 'doc' ? 'shot paper' : 'shot' }, icon(f.kind), f.thumb && h('img', { src: '/api/thumb?id=' + f.id, alt: '', loading: 'lazy', onerror: e => e.target.remove() }), f.kind === 'video' && h('span', { class: 'badge' }, icon('play'))),
+    h('b', {}, split(f.name)[0]), h('small', { class: over(f) ? 'over' : '' }, line));
+}
+function person(p) {
+  const pick = () => p.name ? searchNow({ q: p.name, who: null }, true) : searchNow({ q: '', who: p }, true);
+  return h('button', { type: 'button', class: 'person', title: `${p.name || 'No name yet'}, ${files(p.files)}`, onclick: pick }, h('img', { src: '/api/face?id=' + p.face, alt: '', width: 68, height: 68, loading: 'lazy' }), h('span', { class: p.name ? '' : 'dim' }, p.name || 'Who is this?'));
+}
+let everyone = [];
+function offers(all, idle) {
+  everyone = all.people;
+  const list = [];
+  if (find.who) list.push({ id: 'who', who: all.people.find(p => p.id === find.who.id) || find.who });
+  if (idle) {
+    if (all.people.length) list.push({ id: 'people', title: 'People', people: all.people });
+    if (all.places.length) list.push({ id: 'places', title: 'Places', ic: 'place', groups: all.places });
+    if (all.types.length) list.push({ id: 'types', title: 'Papers', ic: 'doc', groups: all.types });
+  }
+  keyed($('#offers'), list, o => o.id, o => o.who ? h('div', { class: 'who' }, h('img', { src: '/api/face?id=' + o.who.face, alt: '', width: 68, height: 68 }),
+    h('div', {}, h('h3', {}, o.who.name || 'Who is this?'), h('p', {}, o.who.name ? '' : 'Give a name once. Then you find all their photos by name.')),
+    h('div', { class: 'do' }, btn(o.who.name ? 'Change name' : 'Add a name', 'person', () => naming(o.who), { class: 'btn main' }), btn('Not needed', null, guard(async () => { await post('person/hide', { id: o.who.id }); searchNow({ who: null }, true); }), { class: 'btn quiet' }), tool('Back to all files', 'close', () => searchNow({ who: null }, true))))
+    : h('section', { class: 'group' }, h('header', {}, h('h3', {}, o.title)), o.people ? h('div', { class: 'people' }, o.people.map(person))
+      : h('div', { class: 'chips' }, o.groups.slice(0, 16).map(g => h('button', { type: 'button', class: 'chip', onclick: () => searchNow({ q: o.id === 'places' ? g.name.split(', ').slice(0, 2).join(' ') : g.name }, true) }, icon(o.ic), o.id === 'places' ? g.name.split(', ')[0] : g.name, h('span', {}, num(g.files)))))));
+}
+// typeIn asks for one line of text.
+function typeIn(title, text, value, yes, fn, list) {
+  const box = h('input', { value, 'aria-label': title, spellcheck: 'false', autocomplete: 'off', maxlength: 60, list: list && 'known', autofocus: true, onkeydown: e => { if (e.key === 'Enter') ok(); } });
+  const bad = h('p', { class: 'bad', role: 'alert' });
+  const ok = async () => { if (!box.value.trim()) return box.focus(); try { await fn(box.value.trim()); dlg.close(); } catch (e) { bad.textContent = e.message; } };
+  put(dlg, h('h2', { id: 'dlgTitle' }, title), h('p', {}, text), h('label', { class: 'plate' }, box), list && h('datalist', { id: 'known' }, list.map(v => h('option', { value: v }))), bad,
+    h('div', { class: 'end' }, btn('Cancel', null, () => dlg.close()), btn(yes, null, ok, { class: 'btn main' })));
+  if (!dlg.open) dlg.showModal();
+  box.focus(); box.select();
+}
+const naming = p => typeIn('Who is this?', 'The name stays on this laptop. If you use the name of someone else in the list, they count as one person.', p.name, 'Save', async name => {
+  await post('person', { id: p.id, name });
+  searchNow({ q: name, who: null }, true);
+  toast(`Search for ${name} any time to see these again. New photos get the name too.`);
+}, everyone.filter(x => x.name).map(x => x.name));
+const teach = f => typeIn('What do you call this kind of paper?', 'Namakaran remembers the words printed on it, and gives other papers like it this name, with the person and the date.', f.type || '', 'Remember', async name => {
+  const { others } = await post('teach', { id: f.id, name });
+  toast(`Papers like this are now called “${name}”.` + (others > 0 ? ` ${files(others)} like it found.` : ''));
+  await poll();
+});
+const details = guard(async id => {
+  const f = await get('file?id=' + id), [name, ext] = split(f.name);
+  const again = () => details(id);
+  const box = h('input', { value: name, 'aria-label': 'Name', spellcheck: 'false', autocomplete: 'off', maxlength: 150, onkeydown: e => { if (e.key === 'Enter') save(); }, oninput: () => { ok.hidden = !box.value.trim() || box.value.trim() === name; } });
+  const save = guard(async () => { dlg.close(); result(await post('rename', { files: [{ id, name: box.value.trim() }] }), 'Renamed', true); await refresh(); });
+  const ok = btn('Rename', 'ready', save, { class: 'btn main', hidden: true });
+  const row = (k, ...v) => v.some(Boolean) && [h('dt', {}, k), h('dd', {}, ...v)];
+  const img = f.thumb && h('img', { src: '/api/thumb?id=' + id, alt: '' });
+  if (img) { const big = new Image(); big.onload = () => { img.src = big.src; }; big.src = '/api/pic?id=' + id; }
+  put(dlg, h('h2', { id: 'dlgTitle', class: 'gone' }, f.name), img && h('div', { class: 'shown' }, img),
+    h('label', { class: 'plate' }, box, h('span', { class: 'ext' }, ext), ok),
+    h('dl', {}, row('What it is', f.type), row('Date', f.day && dayOf(f.day)), row('Validity', valid(f) && h('span', { class: over(f) ? 'over' : '' }, valid(f) + (over(f) ? ', it has run out' : ''))),
+      row('Place', f.place), row('Old name', f.old), row('Folder', f.dir), row('Size', size(f.size))),
+    f.people.length > 0 && h('div', { class: 'people' }, f.people.map(p => h('div', { class: 'person' }, h('button', { type: 'button', title: p.name ? 'Change name' : 'Add a name', onclick: () => naming(p) }, h('img', { src: '/api/face?id=' + p.face, alt: '', width: 68, height: 68 }), h('span', { class: p.name ? '' : 'dim' }, p.name || 'Who is this?')),
+      p.name && h('button', { type: 'button', class: 'not', onclick: guard(async () => { await post('person/not', { id: p.face }); await again(); }) }, 'Not them')))),
+    f.text && h('details', {}, h('summary', {}, 'Words in it'), h('p', { class: 'words' }, f.text)),
+    h('div', { class: 'end' }, f.paper && btn('Name papers like this', 'doc', () => teach(f), { class: 'btn quiet' }), btn('Show in folder', 'reveal', guard(() => post('file/reveal', { id }))), btn('Open', 'file', guard(() => post('file/open', { id })), { class: 'btn main' })), tool('Close', 'close', () => dlg.close(), 'shut'));
+  if (!dlg.open) dlg.showModal();
+  dlg.scrollTop = 0;
+});
+
 /* ---------- renamed ---------- */
 const past = new Map();
 async function renamed() {
@@ -325,7 +440,10 @@ function checkRow(i) {
   const save = guard(async () => {
     const v = typed(i);
     if (!v && i.state !== 'plan') { field(i).focus(); return toast('Type a name first.'); }
-    result(await post('rename', { files: [{ id: i.id, name: v }] }), 'Renamed', true);
+    const o = await post('rename', { files: [{ id: i.id, name: v }] });
+    const f = v && o.done && i.kind !== 'video' ? await get('file?id=' + i.id) : {};
+    if (f.paper) toast('Renamed. Should other papers like this get the same kind of name?', 'Teach', () => teach(f), 'doc'); // it can be undone under Renamed
+    else result(o, 'Renamed', true);
     await refresh();
   });
   const keep = guard(async () => {
@@ -388,12 +506,23 @@ async function settings() {
   const body = frame('Settings', '');
   put(body,
     h('section', { class: 'card' },
-      h('header', {}, icon('ai'), h('div', {}, h('h3', {}, 'Local AI'), h('p', {}, ai.ready ? 'Ready. It works without internet.' : ai.loading ? `Downloading, ${size(ai.got)} of ${size(ai.size)}` : 'Not downloaded yet')),
-        !ai.ready && !ai.loading && btn(`Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })),
-      h('p', { class: 'note' }, 'Qwen3.5 0.8B, a small open model. It uses about 1.2 GB of memory while it names files and closes when it is done. It waits when the laptop is on battery or short of memory.')),
+      h('header', {}, icon('ai'), h('div', {}, h('h3', {}, 'Local AI'), h('p', {}, ai.ready && ai.sees ? 'Ready. It works without internet.' : ai.loading ? `Downloading, ${size(ai.got)} of ${size(ai.size)}` : ai.ready ? 'It names files. The part that finds photos and people is not downloaded yet.' : 'Not downloaded yet')),
+        !(ai.ready && ai.sees) && !ai.loading && btn(`Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })),
+      h('p', { class: 'note' }, 'Qwen3.5 0.8B, a small open model. It uses about 1.2 GB of memory while it names files and closes when it is done. It waits when the laptop is on battery or short of memory. Four smaller models find photos by what they show, and tell people apart.')),
+    h('section', { class: 'card' },
+      h('header', {}, icon('person'), h('div', {}, h('h3', {}, 'People'), h('p', {}, 'Faces and names are kept on this laptop only.'))),
+      toggle('Recognise people in photos', 'Switching this off deletes all saved faces and their names.', s.faces, async on => {
+        if (on) return post('faces', { on });
+        dlg.addEventListener('close', () => render(), { once: true }); // the switch goes back if they cancel
+        ask('Delete all faces and names?', 'Your photos stay as they are. Namakaran forgets who is in them.', 'Delete', guard(async () => { await post('faces', { on: false }); await refresh(); }), true);
+      })),
+    h('section', { class: 'card' },
+      h('header', {}, icon('doc'), h('div', {}, h('h3', {}, 'Your names for papers'), h('p', {}, s.kinds.length ? 'Papers like the one you showed get this name.' : 'Open a paper in Search and choose “Name papers like this”, for example for a 10th Class Short Memo.'))),
+      s.kinds.map(k => h('div', { class: 'line' }, h('span', {}, k.label), btn('Forget', null, guard(async () => { await post('teach/remove', { id: k.id }); await refresh(); }), { class: 'btn quiet', 'aria-label': 'Forget ' + k.label })))),
     h('section', { class: 'card', id: 'updates' }),
     h('section', { class: 'card' },
       s.canAutostart && toggle('Start with Windows', 'Namakaran waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
+      s.canAutostart && toggle('Rename from the right-click menu', 'Right-click a photo, video or document and choose “Rename with Namakaran”. On Windows 11 it is under “Show more options”.', s.menu, on => post('menu', { on })),
       h('p', { class: 'note' }, 'Closing this window does not stop Namakaran. Quit does.'),
       h('div', { class: 'end' }, s.canRemove && btn('Remove Namakaran', 'trash', guard(() => post('remove'))), btn('Quit Namakaran', 'power', () => ask('Quit Namakaran?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
         offline = true;
@@ -409,7 +538,7 @@ function welcome() {
   if (main.querySelector('.hello')) return;
   const pairs = [['IMG_20260412_1193.jpg', 'Cow standing in a field 2026-04-12.jpg'], ['other 1 copy copy.jpg', 'Ravi Kumar Aadhaar Card.jpg'], ['scan0007.pdf', 'Kaveri Electronics Invoice 2026-12-04.pdf']];
   put(main, h('div', { class: 'hello' },
-    h('h2', {}, 'Every file gets its proper name'),
+    h('h2', {}, 'Every file gets its proper name, and you find it again'),
     h('p', {}, 'Choose a folder. Namakaran looks inside each photo, video, PDF and document, and gives badly named ones a clear name. Files stay in their folder, and nothing leaves this laptop.'),
     btn('Choose a folder', 'folder', () => choose(), { class: 'btn main big' }),
     h('ul', { class: 'demo', 'aria-label': 'Examples' }, pairs.map(([a, b]) => h('li', {}, h('s', {}, a), icon('chevron'), h('b', {}, b))))));
@@ -418,12 +547,13 @@ function welcome() {
 /* ---------- dialogs ---------- */
 const dlg = $('#dlg');
 dlg.addEventListener('click', e => { if (e.target === dlg) dlg.close(); });
+document.addEventListener('keydown', e => { if (e.key === '/' && !e.target.closest('input') && !dlg.open) { e.preventDefault(); if (view === 'search') $('#q')?.focus(); else go('search'); } });
 function ask(title, text, yes, fn, danger) {
   put(dlg, h('h2', { id: 'dlgTitle' }, title), h('p', {}, text),
     h('div', { class: 'end' }, btn('Cancel', null, () => dlg.close()), btn(yes, null, () => { dlg.close(); fn(); }, { class: 'btn main' + (danger ? ' danger' : ''), autofocus: true })));
   dlg.showModal();
 }
-async function choose() {
+async function choose(first = '') {
   let at = { path: '' }, auto = true, deep = true;
   const list = h('div', { class: 'dirs' }), path = h('input', { 'aria-label': 'Folder path', placeholder: 'Pick a folder below, or paste its path', spellcheck: 'false', onkeydown: e => { if (e.key === 'Enter') open(path.value.trim()); }, oninput: () => { add.disabled = !path.value.trim(); } });
   const bad = h('p', { class: 'bad', role: 'alert' });
@@ -431,7 +561,7 @@ async function choose() {
     try {
       await post('folders/add', { path: path.value.trim(), auto, deep });
       dlg.close();
-      go('renamed');
+      go('search');
       setTimeout(poll, 150);
     } catch (e) { bad.textContent = e.message; }
   }, { class: 'btn main', disabled: true });
@@ -446,17 +576,17 @@ async function choose() {
     toggle(...AUTO, auto, async on => { auto = on; }), toggle(...DEEP, deep, async on => { deep = on; }),
     h('div', { class: 'end' }, btn('Cancel', null, () => dlg.close()), add));
   dlg.showModal();
-  await open('');
+  await open(first);
 }
 
 /* ---------- updates ---------- */
-const VIEWS = { renamed, check, copies, folders, settings };
+const VIEWS = { search, renamed, check, copies, folders, settings };
 const render = guard(async () => {
-  if (!status.folders && (view === 'renamed' || view === 'check' || view === 'copies') && !status.renamed) return welcome();
+  if (!status.folders && !status.files && !status.renamed && view !== 'folders' && view !== 'settings') return welcome();
   if (main.querySelector('.hello')) main.replaceChildren();
   await VIEWS[view]();
 });
-const counts = () => [status.renamed, status.check, status.copies, status.folders, status.last, status.ai.ready, status.ai.loading, view === 'folders' && status.files].join();
+const counts = () => [status.renamed, status.check, status.copies, status.folders, status.last, status.ai.ready, status.ai.loading, (view === 'folders' || view === 'search') && status.files, view === 'search' && Math.ceil(status.learn / 20), status.ai.sees].join();
 async function refresh() {
   status = await get('status');
   seen = counts();
@@ -486,5 +616,5 @@ async function poll() {
   }
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) poll(); });
-poll();
+poll().then(() => { if (start.get('folder')) choose(start.get('folder')); });
 askNews();

@@ -16,6 +16,7 @@ import (
 	"beeruva/internal/ai"
 	"beeruva/internal/extract"
 	"beeruva/internal/sys"
+	"beeruva/internal/vision"
 )
 
 const schema = `
@@ -34,9 +35,37 @@ CREATE INDEX IF NOT EXISTS files_full ON files(full) WHERE full<>'';
 CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, batch INTEGER NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS moves_batch ON moves(batch);
+CREATE TABLE IF NOT EXISTS prints(file INTEGER PRIMARY KEY, print BLOB NOT NULL);
+-- A person can have several rows with the same name, one for each look: with a beard, as a child.
+CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', hide INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS faces(id INTEGER PRIMARY KEY, file INTEGER NOT NULL, person INTEGER NOT NULL, size INTEGER NOT NULL, print BLOB NOT NULL, pic BLOB NOT NULL);
+CREATE INDEX IF NOT EXISTS faces_file ON faces(file);
+CREATE INDEX IF NOT EXISTS faces_person ON faces(person);
+CREATE TABLE IF NOT EXISTS kinds(id INTEGER PRIMARY KEY, label TEXT NOT NULL, words TEXT NOT NULL);
 `
 
-const setupBytes = ai.SetupBytes
+// Added in version 3: what a file is, when and where it is from, and the index for the search box.
+var added = []string{
+	`ALTER TABLE files ADD COLUMN asked INTEGER NOT NULL DEFAULT 0`, // the person asked for this file with a right-click
+	`ALTER TABLE files ADD COLUMN study INTEGER NOT NULL DEFAULT 0`, // 0 not looked at for the search, 1 its words, 2 its picture too
+	`ALTER TABLE files ADD COLUMN type TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE files ADD COLUMN day TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE files ADD COLUMN since TEXT NOT NULL DEFAULT ''`, // valid from
+	`ALTER TABLE files ADD COLUMN till TEXT NOT NULL DEFAULT ''`,  // valid until
+	`ALTER TABLE files ADD COLUMN place TEXT NOT NULL DEFAULT ''`,
+	`ALTER TABLE files ADD COLUMN about TEXT NOT NULL DEFAULT ''`, // more words to find it by
+	`CREATE INDEX files_study ON files(study)`,
+	`CREATE VIRTUAL TABLE find USING fts5(name, about, text, content='files', content_rowid='id', tokenize="unicode61 remove_diacritics 2 categories 'L* N* M* Co'")`,
+	`CREATE TRIGGER find_add AFTER INSERT ON files BEGIN INSERT INTO find(rowid,name,about,text) VALUES(new.id,new.name,new.about,new.text); END`,
+	`CREATE TRIGGER find_change AFTER UPDATE OF name,about,text ON files WHEN old.name<>new.name OR old.about<>new.about OR old.text<>new.text BEGIN
+		INSERT INTO find(find,rowid,name,about,text) VALUES('delete',old.id,old.name,old.about,old.text);
+		INSERT INTO find(rowid,name,about,text) VALUES(new.id,new.name,new.about,new.text); END`,
+	`CREATE TRIGGER find_remove AFTER DELETE ON files BEGIN
+		INSERT INTO find(find,rowid,name,about,text) VALUES('delete',old.id,old.name,old.about,old.text);
+		DELETE FROM prints WHERE file=old.id; DELETE FROM faces WHERE file=old.id; END`,
+	`INSERT INTO find(find) VALUES('rebuild')`,
+	`PRAGMA user_version=3`,
+}
 
 // Engine is the app's core.
 type Engine struct {
@@ -46,17 +75,25 @@ type Engine struct {
 	read *extract.Reader
 
 	// What the engine needs from outside, so tests can stand in for Windows and the model.
-	look    func(path, kind string) (string, []byte, error)
+	look    func(path, kind string) (extract.View, error)
+	sees    func() bool // the models for photo search are here
+	photo   func(jpeg []byte, page bool) (vision.Sight, error)
+	words   func(text string) ([]byte, error)
 	ready   func() bool
 	title   func(ctx context.Context, name, text string) (string, error)
 	see     func(ctx context.Context, jpeg []byte) (string, error)
 	recycle func(path string) error
 
+	// Show opens the window on a view, when files that someone right-clicked need a decision.
+	Show func(view string)
+
 	mu      sync.Mutex // one writer at a time
 	busy    atomic.Bool
 	paused  atomic.Bool
 	force   atomic.Bool
-	batch   int64 // history entry for the automatic renames of this round
+	rush    atomic.Bool       // someone right-clicked a file and waits for its name
+	centres map[int64]*centre // the average face of each person; nil until needed, guarded by mu
+	batch   int64             // history entry for the automatic renames of this round
 	prog    progress
 	wake    chan struct{}
 	rewatch chan struct{}
@@ -73,7 +110,8 @@ type progress struct {
 	Last              int64
 	Looks, New        int
 	AIError           string
-	Got               int64
+	Got, Size         int64
+	Wait              string             // why learning waits: battery, memory or error
 	Cancel            context.CancelFunc // set while the model is being downloaded
 }
 
@@ -102,9 +140,11 @@ func Open(dir string) (*Engine, error) {
 		db.Close()
 		return nil, err
 	}
-	e := &Engine{DB: db, Dir: dir, AI: &ai.Engine{Dir: filepath.Join(dir, "ai")}, read: extract.NewReader(dir), recycle: sys.Recycle,
+	e := &Engine{DB: db, Dir: dir, AI: &ai.Engine{Dir: filepath.Join(dir, "ai")}, recycle: sys.Recycle,
 		wake: make(chan struct{}, 1), rewatch: make(chan struct{}, 1), stop: make(chan struct{})}
+	e.read = extract.NewReader(dir, e.AI.SearchDir())
 	e.look, e.ready, e.title, e.see = e.read.Look, e.AI.Ready, e.AI.Title, e.AI.See
+	e.sees, e.photo, e.words = e.AI.Sees, e.read.Photo, e.read.Words
 	e.paused.Store(e.Get("paused") != "")
 	e.recover()
 	return e, nil
@@ -126,8 +166,20 @@ func prepare(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return err
 	}
-	_, err := db.Exec(`PRAGMA user_version=2`)
-	return err
+	if version >= 3 {
+		return nil
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, q := range added {
+		if _, err := tx.Exec(q); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // Close stops helpers and closes the index.

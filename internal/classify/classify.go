@@ -12,7 +12,9 @@ type Result struct {
 	Type  string // document type label, empty when unknown
 	Who   string // the person or company it belongs to
 	Date  string
-	Score int // 0 to 100
+	From  string // valid from, for papers that run out
+	Till  string // and until
+	Score int    // 0 to 100
 	Why   string
 }
 
@@ -129,6 +131,12 @@ func Document(stem, text string) Result {
 		r.Who = who(best.t, text)
 		if best.t.Group != "Identity" { // the dates on an ID card are birthdays
 			r.Date = BestDate(text, stem, best.t.Monthly)
+		}
+		if runsOut[best.t.Group] {
+			r.From, r.Till = Valid(text, r.Date)
+		}
+		if best.t.Label == "Marks Memo" {
+			r.Type = memo(stem, text)
 		}
 	}
 	return r

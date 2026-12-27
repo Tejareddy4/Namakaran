@@ -34,7 +34,7 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-var version = "2.4.0" // a variable, so the update test can build an older one
+var version = "3.0.0" // a variable, so the update test can build an older one
 
 type instance struct {
 	Port    int
@@ -52,9 +52,16 @@ func main() {
 	headless := flag.Bool("headless", false, "no tray icon; print the address instead")
 	port := flag.Int("port", 0, "fixed port, 0 for any free one")
 	stopOnly := flag.Bool("quit", false, "close this copy of Namakaran, if it is running")
+	name := flag.String("name", "", "give this file a clear name; used by the right-click menu")
+	folder := flag.String("folder", "", "open the window to add this folder; used by the right-click menu")
+	noMenu := flag.Bool("no-menu", false, "take Namakaran out of the right-click menu; used by the uninstaller")
 	replace := flag.Bool("replace", false, "close other copies and move them to the Recycle Bin")
 	flag.Parse()
 	lock := filepath.Join(*data, "running.json")
+	if *noMenu {
+		sys.SetMenu(false, engine.Endings())
+		return
+	}
 	if *stopOnly || *replace { // used by the installer
 		old := closeOthers(lock, *data == sys.DataDir(), !*replace)
 		if *replace {
@@ -83,7 +90,18 @@ func main() {
 			os.Exit(1)
 		}
 	}
-	if tellOther(lock, "/show") {
+	what, text := "/show", ""
+	switch {
+	case *name != "":
+		what, text = "/name", *name
+	case *folder != "":
+		what, text = "/folder", *folder
+	}
+	if tellOther(lock, what, text) {
+		return
+	}
+	started := sys.Turn(*data) // the right-click menu starts one copy for each selected file; the first becomes the app
+	if tellOther(lock, what, text) {
 		return
 	}
 	e, err := engine.Open(*data)
@@ -99,6 +117,7 @@ func main() {
 	done := make(chan struct{})
 	quit := func() { once.Do(func() { close(done) }) }
 	s.Quit = quit
+	e.Show = s.Show
 	p, err := s.Start(*port)
 	if err != nil {
 		sys.Alert("Namakaran", "Namakaran could not start.\n\n"+err.Error())
@@ -106,6 +125,15 @@ func main() {
 	}
 	b, _ := json.Marshal(instance{p, s.Secret, version})
 	os.WriteFile(lock, b, 0o600)
+	started()
+	if real && server.Uninstaller() != "" { // an installed copy adds itself to the right-click menu, unless that was switched off
+		if v := e.Get("menu"); v != "off" && (v != version || !sys.Menu()) && sys.SetMenu(true, engine.Endings()) == nil {
+			e.Set("menu", version)
+		}
+	}
+	if *name != "" {
+		s.Name(*name)
+	}
 	go e.Run()
 	go up.Run(func() bool { return !e.Status().Busy })
 
@@ -121,7 +149,9 @@ func main() {
 		end()
 		return
 	}
-	if !*background {
+	if *folder != "" {
+		s.Folder(*folder)
+	} else if !*background && *name == "" {
 		sys.OpenUI(s.Link())
 	}
 	systray.Run(func() { tray(e, s, quit, done) }, end)
@@ -240,8 +270,8 @@ func running(lock, name string) string {
 	return i.Version
 }
 
-// tellOther asks a Namakaran that is already running to open its window or to stop.
-func tellOther(lock, what string) bool {
+// tellOther asks a Namakaran that is already running to open its window, to stop or to name a file.
+func tellOther(lock, what, text string) bool {
 	b, err := os.ReadFile(lock)
 	if err != nil {
 		return false
@@ -250,7 +280,7 @@ func tellOther(lock, what string) bool {
 	if json.Unmarshal(b, &i) != nil || i.Port == 0 {
 		return false
 	}
-	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s", i.Port, what), nil)
+	r, _ := http.NewRequest("POST", fmt.Sprintf("http://127.0.0.1:%d%s", i.Port, what), strings.NewReader(text))
 	r.Header.Set("X-Beeruva", i.Secret)
 	c := http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	res, err := c.Do(r)
@@ -278,7 +308,7 @@ func closeOthers(lock string, real, mine bool) (exes []string) {
 		}
 	}
 	wait := time.Second
-	if tellOther(lock, "/stop") || real && !mine && tellOther(beeruva(), "/stop") {
+	if tellOther(lock, "/stop", "") || real && !mine && tellOther(beeruva(), "/stop", "") {
 		wait = 15 * time.Second
 	}
 	for _, c := range list {
