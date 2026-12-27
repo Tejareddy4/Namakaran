@@ -63,7 +63,18 @@ What happens to the old version:
 - Copies that are not running, and the downloaded zip files, stay. Delete them yourself if you like.
 - Your folders, settings, history, Undo and the local AI are kept.
 
-To remove Namakaran, open Windows **Settings**, then **Apps**, find **Namakaran** and choose **Uninstall**. Your files are not touched. Its records stay too, unless you tick the box that removes them.
+## Uninstalling
+
+In Namakaran, open **Settings** and press **Remove Namakaran**. Or open Windows **Settings**, then **Apps**, find **Namakaran** and choose **Uninstall**. You do not have to close it first.
+
+One page asks what else should go:
+
+- **Settings and history** stay unless you tick the box. If you install Namakaran again, it carries on where it stopped.
+- **The local AI** goes unless you clear the box, because it takes more than 1 GB. It can be downloaded again.
+
+Your files are not touched and keep the names they have now. If you want old names back, use Undo in **Renamed** before you remove the app.
+
+If you use the version without installing, choose **Quit** and delete its folder.
 
 ## Use it
 

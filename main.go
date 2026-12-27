@@ -34,7 +34,7 @@ var web embed.FS
 //go:embed build/icon.ico
 var icon []byte
 
-var version = "2.2.0" // a variable, so the update test can build an older one
+var version = "2.3.0" // a variable, so the update test can build an older one
 
 type instance struct {
 	Port    int

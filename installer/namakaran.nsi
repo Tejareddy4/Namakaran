@@ -39,11 +39,16 @@ VIAddVersionKey "LegalCopyright" "Copyright 2026 Teja Swaroop Reddy"
 Var Updating  ; 1 when an earlier version is being replaced
 Var OnDesktop  ; checkbox, then its state
 Var DropRecords  ; checkbox, then its state
+Var DropAI  ; checkbox, then its state
+Var AiSize  ; in MB
+!define ENDING "Your photos, videos and documents were not touched.$\r$\n$\r$\n"
+Var Ending  ; the last words of the uninstaller
 
 ; ---- pages ----
 !define MUI_ICON "..\build\icon.ico"
 !define MUI_UNICON "..\build\icon.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "side-96.bmp"
+!define MUI_UNWELCOMEFINISHPAGE_BITMAP "side-96.bmp"
 
 !define MUI_WELCOMEPAGE_TITLE "Install Namakaran"
 !define MUI_WELCOMEPAGE_TEXT "Namakaran gives badly named photos, videos and documents a clear name. Everything stays on this computer.$\r$\n$\r$\nIt is installed for you only, so it does not ask for an administrator password.$\r$\n$\r$\nIf an older version is on this computer, also under its earlier name Beeruva, it is closed and replaced. Your folders and history are kept."
@@ -66,11 +71,16 @@ Var DropRecords  ; checkbox, then its state
 !insertmacro MUI_PAGE_FINISH
 
 UninstPage custom un.Ask un.Asked
-!define MUI_UNINSTFILESPAGE_FINISHHEADER_TEXT "Namakaran was removed"
-!define MUI_UNINSTFILESPAGE_FINISHHEADER_SUBTEXT "Your files were not touched."
 !define MUI_UNINSTFILESPAGE_ABORTHEADER_TEXT "Namakaran was not removed"
 !define MUI_UNINSTFILESPAGE_ABORTHEADER_SUBTEXT "Nothing was changed. You can try again."
 !insertmacro MUI_UNPAGE_INSTFILES
+
+!define MUI_FINISHPAGE_TITLE "Namakaran is removed"
+!define MUI_FINISHPAGE_TEXT "$Ending"
+!define MUI_FINISHPAGE_BUTTON "&Close"
+!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SharpPicture
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.HideExtra
+!insertmacro MUI_UNPAGE_FINISH
 
 !insertmacro MUI_LANGUAGE "English"
 
@@ -138,7 +148,8 @@ Function .onInit
   ${EndIf}
 FunctionEnd
 
-Function SharpPicture ; the side picture is drawn for 100%, 125% and 150% screens
+!macro Pages un
+Function ${un}SharpPicture ; the side picture is drawn for 100%, 125% and 150% screens
   System::Call 'user32::GetDC(p 0) p .r0'
   System::Call 'gdi32::GetDeviceCaps(p r0, i 88) i .r1'
   System::Call 'user32::ReleaseDC(p 0, p r0)'
@@ -148,6 +159,16 @@ Function SharpPicture ; the side picture is drawn for 100%, 125% and 150% screen
     File "/oname=$PLUGINSDIR\modern-wizard.bmp" "side-120.bmp"
   ${EndIf}
 FunctionEnd
+
+Function ${un}HideExtra
+  GetDlgItem $0 $HWNDPARENT 2 ; Cancel
+  ShowWindow $0 ${SW_HIDE}
+  GetDlgItem $0 $HWNDPARENT 3 ; Back
+  ShowWindow $0 ${SW_HIDE}
+FunctionEnd
+!macroend
+!insertmacro Pages ""
+!insertmacro Pages "un."
 
 Function StartShow
   StrCpy $1 $OnDesktop
@@ -167,13 +188,6 @@ FunctionEnd
 
 Function StartLeave
   ${NSD_GetState} $OnDesktop $OnDesktop
-FunctionEnd
-
-Function HideExtra
-  GetDlgItem $0 $HWNDPARENT 2 ; Cancel
-  ShowWindow $0 ${SW_HIDE}
-  GetDlgItem $0 $HWNDPARENT 3 ; Back
-  ShowWindow $0 ${SW_HIDE}
 FunctionEnd
 
 Section "Namakaran" Main
@@ -246,32 +260,65 @@ Function .onInstSuccess ; the app updates itself with /S /OPEN, or /S /BACK when
 FunctionEnd
 
 ; ---- uninstall ----
-Function un.onInit
+Function un.onInit ; removing without questions (/S) keeps the records and the AI
   StrCpy $DropRecords 0
+  StrCpy $DropAI 0
 FunctionEnd
 
 Function un.Ask
   !insertmacro MUI_HEADER_TEXT "Remove Namakaran" "Your files stay where they are."
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateLabel} 0 0 100% 28u "This removes the Namakaran app from this computer. Your files stay exactly where they are, with the names they have now."
+  ${NSD_CreateLabel} 0 0 100% 20u "Your photos, videos and documents stay exactly where they are, with the names they have now. If Namakaran is open, it is closed."
   Pop $0
-  ${NSD_CreateCheckbox} 0 38u 100% 12u "Also &remove Namakaran's own records"
+  ${NSD_CreateCheckbox} 0 34u 100% 12u "Also remove &settings and history"
   Pop $DropRecords
-  ${NSD_CreateLabel} 12u 52u 280u 40u "That means its settings, its list of your files, the history that can undo renames, and the AI model if you added one. Leave this empty if you may install Namakaran again."
+  ${NSD_CreateLabel} 12u 47u 280u 20u "Leave this empty if you may install Namakaran again. Without the history, renames can no longer be undone."
   Pop $0
+  ClearErrors
+  ${GetSize} "$LOCALAPPDATA\Namakaran\ai" "/S=0M" $AiSize $1 $2
+  ${If} $AiSize > 0
+    ${NSD_CreateCheckbox} 0 78u 100% 12u "Also remove the local &AI, which frees $AiSize MB"
+    Pop $DropAI
+    ${NSD_Check} $DropAI
+    ${NSD_CreateLabel} 12u 91u 280u 10u "It can be downloaded again."
+    Pop $0
+  ${EndIf}
   GetDlgItem $0 $HWNDPARENT 1
   SendMessage $0 ${WM_SETTEXT} 0 "STR:&Remove"
+  ; Started from the app's own window, this one would open behind it: put it on top once.
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p -1, i 0, i 0, i 0, i 0, i 0x43)'
+  System::Call 'user32::SetWindowPos(p $HWNDPARENT, p -2, i 0, i 0, i 0, i 0, i 0x43)'
   nsDialogs::Show
 FunctionEnd
 
 Function un.Asked
   ${NSD_GetState} $DropRecords $DropRecords
+  ${If} $AiSize > 0
+    ${NSD_GetState} $DropAI $DropAI
+  ${Else}
+    StrCpy $DropAI $DropRecords ; at most an unfinished download
+  ${EndIf}
+FunctionEnd
+
+Function un.CloseWindow ; the app's screen is an Edge window, which stays open when the app closes
+  StrCpy $1 0
+  ${Do}
+    FindWindow $0 "Chrome_WidgetWin_1" "Namakaran"
+    ${If} $0 = 0
+    ${OrIf} $1 = 5
+      ${Break}
+    ${EndIf}
+    SendMessage $0 ${WM_CLOSE} 0 0 /TIMEOUT=2000
+    Sleep 200
+    IntOp $1 $1 + 1
+  ${Loop}
 FunctionEnd
 
 Section "Uninstall"
   SetOutPath "$TEMP"
   Call un.CloseApp
+  Call un.CloseWindow
   !insertmacro Say "Removing the app"
   Delete "$INSTDIR\Namakaran.exe"
   Delete "$INSTDIR\README.txt"
@@ -286,8 +333,20 @@ Section "Uninstall"
   DeleteRegKey HKCU "${UNINST}"
 
   ; Only files that Namakaran or version 1 made, by name. A folder goes only when nothing else is left in it.
+  StrCpy $0 "$LOCALAPPDATA\Namakaran"
+  ${If} $DropAI = 1
+    Delete "$0\ai\llama*.exe"
+    Delete "$0\ai\*.dll"
+    Delete "$0\ai\LICENSE*"
+    Delete "$0\ai\Qwen3.5-0.8B-Q4_K_M.gguf"
+    Delete "$0\ai\Qwen3.5-0.8B-Q4_K_M.gguf.part"
+    Delete "$0\ai\Qwen3.5-0.8B-mmproj-F16.gguf"
+    Delete "$0\ai\Qwen3.5-0.8B-mmproj-F16.gguf.part"
+    Delete "$0\ai\engine-b13689.zip.part"
+    RMDir /r "$0\ai\engine-b13689"
+    RMDir "$0\ai"
+  ${EndIf}
   ${If} $DropRecords = 1
-    StrCpy $0 "$LOCALAPPDATA\Namakaran"
     Delete "$0\index.db"
     Delete "$0\index.db-wal"
     Delete "$0\index.db-shm"
@@ -301,22 +360,19 @@ Section "Uninstall"
     Delete "$0\scans\test-*.png"
     Delete "$0\scans\reader.ps1"
     RMDir "$0\scans"
-    Delete "$0\ai\llama*.exe"
-    Delete "$0\ai\*.dll"
-    Delete "$0\ai\LICENSE*"
-    Delete "$0\ai\Qwen3.5-0.8B-Q4_K_M.gguf"
-    Delete "$0\ai\Qwen3.5-0.8B-Q4_K_M.gguf.part"
-    Delete "$0\ai\Qwen3.5-0.8B-mmproj-F16.gguf"
-    Delete "$0\ai\Qwen3.5-0.8B-mmproj-F16.gguf.part"
-    Delete "$0\ai\engine-b13689.zip.part"
-    RMDir /r "$0\ai\engine-b13689"
-    RMDir "$0\ai"
     Delete "$0\look.ps1"
     Delete "$0\preview.jpg"
     Delete "$0\update\Namakaran-Setup.exe"
     Delete "$0\update\Namakaran-Setup.exe.part"
     RMDir "$0\update"
     RMDir "$0"
+  ${EndIf}
+  ${If} $DropRecords <> 1
+    StrCpy $Ending "${ENDING}Your settings and history are kept. If you install Namakaran again, it carries on where it stopped."
+  ${ElseIf} ${FileExists} "$0\index.db"
+    StrCpy $Ending "${ENDING}The history is still in use, so it could not be removed. Restart the computer, then delete this folder:$\r$\n$0"
+  ${Else}
+    StrCpy $Ending "${ENDING}Its settings and history are gone too."
   ${EndIf}
   !insertmacro Say "Done"
 SectionEnd

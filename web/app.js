@@ -373,7 +373,7 @@ async function settings() {
     h('section', { class: 'card' },
       s.canAutostart && toggle('Start with Windows', 'Namakaran waits quietly near the clock and names new files as they arrive.', s.autostart, on => post('autostart', { on })),
       h('p', { class: 'note' }, 'Closing this window does not stop Namakaran. Quit does.'),
-      h('div', { class: 'end' }, btn('Quit Namakaran', 'power', () => ask('Quit Namakaran?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
+      h('div', { class: 'end' }, s.canRemove && btn('Remove Namakaran', 'trash', guard(() => post('remove'))), btn('Quit Namakaran', 'power', () => ask('Quit Namakaran?', 'New files are not named until you open it again. It carries on where it stopped.', 'Quit', guard(async () => {
         offline = true;
         await post('quit');
         put(document.body, h('div', { class: 'bye' }, h('img', { src: '/icon.png', alt: '', width: 64, height: 64 }), h('h2', {}, 'Namakaran is closed'), h('p', {}, 'You can close this window.')));

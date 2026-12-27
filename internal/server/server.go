@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -188,7 +189,7 @@ func (s *Server) routes(m *http.ServeMux) {
 	})
 	get("/api/browse", func(r *http.Request) any { return browse(r.URL.Query().Get("path")) })
 	get("/api/settings", func(*http.Request) any {
-		return map[string]any{"folders": e.Folders(), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir}
+		return map[string]any{"folders": e.Folders(), "autostart": sys.Autostart(), "canAutostart": sys.CanAutostart(), "version": s.Version, "data": e.Dir, "canRemove": uninstaller() != ""}
 	})
 	m.HandleFunc("GET /api/thumb", func(w http.ResponseWriter, r *http.Request) {
 		id, _ := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64)
@@ -220,6 +221,12 @@ func (s *Server) routes(m *http.ServeMux) {
 	post(m, "/api/ai/cancel", func(input) (any, error) { e.CancelSetup(); return nil, nil })
 	post(m, "/api/autostart", func(in input) (any, error) { return nil, sys.SetAutostart(in.On) })
 	post(m, "/api/quit", func(input) (any, error) { s.quitSoon(); return nil, nil })
+	post(m, "/api/remove", func(input) (any, error) { // it asks first, and closes this app itself
+		if exec.Command(uninstaller()).Start() != nil {
+			return nil, fmt.Errorf("the uninstaller did not start. Open Windows Settings, then Apps, and remove Namakaran there")
+		}
+		return nil, nil
+	})
 	get("/api/update", func(*http.Request) any { return s.Update.Status() })
 	post(m, "/api/update/check", func(input) (any, error) { s.Update.Check(); return s.Update.Status(), nil })
 	post(m, "/api/update/install", func(input) (any, error) { s.Update.Install(false); return nil, nil })
@@ -236,6 +243,16 @@ func (s *Server) routes(m *http.ServeMux) {
 			return nil, fn(p)
 		})
 	}
+}
+
+// uninstaller returns the program that removes this app, or nothing for a copy that was only unpacked.
+func uninstaller() string {
+	exe, _ := os.Executable()
+	p := filepath.Join(filepath.Dir(exe), "Uninstall.exe")
+	if _, err := os.Stat(p); err != nil {
+		return ""
+	}
+	return p
 }
 
 type place struct {

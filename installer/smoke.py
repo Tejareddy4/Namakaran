@@ -5,7 +5,7 @@ Only for a throwaway computer such as a GitHub runner: it closes, installs and r
 dist holds Namakaran-Setup.exe, test/v1.exe (version 1.2.0), test/older.exe (this source as 2.0.9) and
 test/Beeruva-Setup.exe (version 2.1.0, before the app got a new name). The last two look for updates on 127.0.0.1:8099.
 """
-import functools, hashlib, http.cookiejar, http.server, json, os, pathlib, shutil, subprocess, sys, threading, time, urllib.request, winreg
+import ctypes, ctypes.wintypes, functools, hashlib, http.cookiejar, http.server, json, os, pathlib, shutil, subprocess, sys, threading, time, urllib.request, winreg
 
 if os.environ.get("GITHUB_ACTIONS") != "true":
     sys.exit("This closes and removes the real Namakaran. Run it on a GitHub runner only.")
@@ -67,6 +67,51 @@ def portable(exe, name, app="Namakaran"):
 
 def running(app="Namakaran"):
     return subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {app}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.count(app + ".exe")
+
+
+user = ctypes.windll.user32
+EACH = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
+
+
+def windows(parent=None):
+    """The visible windows on the desktop, or the parts of one window: a list of handle, kind and text."""
+    out = []
+
+    def add(w, _):
+        kind, text = ctypes.create_unicode_buffer(300), ctypes.create_unicode_buffer(300)
+        user.GetClassNameW(w, kind, 300)
+        user.GetWindowTextW(w, text, 300)
+        if user.IsWindowVisible(w):
+            out.append((w, kind.value, text.value.replace("&", "")))
+        return True
+
+    user.EnumChildWindows(parent, EACH(add), 0) if parent else user.EnumWindows(EACH(add), 0)
+    return out
+
+
+def parts(title):
+    return [c for w, kind, text in windows() if kind == "#32770" and text.startswith(title) for c in windows(w)]
+
+
+def press(title, button):
+    """Waits for a button in the setup or the uninstaller and clicks it."""
+    found = lambda: [w for w, kind, text in parts(title) if kind == "Button" and text.startswith(button) and user.IsWindowEnabled(w)]
+    good = wait(found, 40)
+    check(f"{title}: {button}", good, str(parts(title)))
+    if good:
+        time.sleep(0.7)
+        shot(f"{title} {button}")
+        user.PostMessageW(ctypes.wintypes.HWND(found()[0]), 0xF5, 0, 0)  # BM_CLICK
+
+
+def shot(name):
+    (dist / "shots").mkdir(exist_ok=True)
+    to = dist / "shots" / (name.replace(" ", "-").replace(",", "") + ".png")
+    subprocess.run(["powershell", "-NoProfile", "-Command", f"Add-Type -A System.Windows.Forms,System.Drawing; $s=[Windows.Forms.Screen]::PrimaryScreen.Bounds; $b=New-Object Drawing.Bitmap $s.Width,$s.Height; [Drawing.Graphics]::FromImage($b).CopyFromScreen(0,0,0,0,$b.Size); $b.Save('{to}')"])
+
+
+def screens():
+    return [w for w, kind, text in windows() if kind == "Chrome_WidgetWin_1" and text == "Namakaran"]
 
 
 def version():
@@ -158,11 +203,44 @@ check("only the new one runs", wait(lambda: c.p.poll() is not None and running()
 check("the older one is gone", wait(lambda: not older.exists(), 20))
 check("the setup file is cleaned up", wait(lambda: not (data / "update").exists(), 20))
 
-print("== it is removed")
+print("== it is removed from its own settings")
+c = App(home)
+check("the button is there", c.ask("settings")["canRemove"])
+model = data / "ai" / "Qwen3.5-0.8B-Q4_K_M.gguf"
+model.parent.mkdir(exist_ok=True)
+model.write_bytes(bytes(5 << 20))
+c.ask("remove", {})
+press("Namakaran Uninstall", "Remove")
+press("Namakaran Uninstall", "Close")
+check("the app is gone", wait(lambda: not home.parent.exists(), 20) and running() == 0)
+check("Windows no longer lists it", value(UNINSTALL, "DisplayVersion") is None)
+check("the AI is gone", not model.parent.exists())
+check("records and files stay", (data / "index.db").exists() and (inbox / "document (3).txt").exists())
+
+print("== it is installed by hand, opened, and removed with everything")
+p = subprocess.Popen([setup])
+press("Namakaran Setup", "Install")
+press("Namakaran Setup", "Finish")
+check("its window opens", wait(screens, 60), str([w[1:] for w in windows()]))
+time.sleep(3)
+shot("app")
+subprocess.Popen(value(UNINSTALL, "UninstallString"))
+wait(lambda: [1 for w in parts("Namakaran Uninstall") if w[2].startswith("Also remove settings")], 30)
+for w, kind, text in parts("Namakaran Uninstall"):
+    if text.startswith("Also remove settings"):
+        user.PostMessageW(ctypes.wintypes.HWND(w), 0xF5, 0, 0)
+press("Namakaran Uninstall", "Remove")
+press("Namakaran Uninstall", "Close")
+check("the app and its window are gone", wait(lambda: not home.parent.exists() and not screens(), 20) and running() == 0)
+check("nothing is left", not data.exists(), str(list(data.rglob("*"))))
+check("the files stay", (inbox / "document (3).txt").read_text() == bill)
+
+print("== it is removed without questions")
+subprocess.run([setup, "/S"], timeout=60, check=True)
+c = App(home)
 r = subprocess.run([home.parent / "Uninstall.exe", "/S", "_?=" + str(home.parent)], timeout=60)
 check("the app is gone", r.returncode == 0 and not home.exists() and running() == 0)
-check("Windows no longer lists it", value(UNINSTALL, "DisplayVersion") is None)
-check("records and files stay", (data / "index.db").exists() and (inbox / "document (3).txt").exists())
+check("records stay", (data / "index.db").exists())
 
 print("== Beeruva 2.1.0 is installed, and updates itself to the new name")
 shutil.rmtree(data)
