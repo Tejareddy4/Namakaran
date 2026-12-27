@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode"
 
 	"beeruva/internal/extract"
 	"beeruva/internal/sys"
@@ -92,7 +94,7 @@ func TestSearch(t *testing.T) {
 	try("dog", "", "~d walk.jpg")
 	try("teja", "", "Teja 10th memo.txt") // a name: no photo "looks like" it
 
-	p := e.People()
+	p := e.People(2)
 	if len(p) != 2 || p[0].Files != 2 || p[1].Files != 2 {
 		t.Fatalf("%+v", p)
 	}
@@ -103,7 +105,7 @@ func TestSearch(t *testing.T) {
 	}
 	e.NamePerson(in2("a holiday.jpg"), "Teja")
 	e.NamePerson(in2("b evening.jpg"), "teja") // the same person with another look
-	if p = e.People(); len(p) != 2 || p[0].Name != "Teja" || p[0].Files != 3 {
+	if p = e.People(2); len(p) != 2 || p[0].Name != "Teja" || p[0].Files != 3 {
 		t.Fatalf("%+v", p)
 	}
 	if got := found(e.Search("teja", "", 0)); !strings.Contains(got, "Teja 10th memo.txt") || strings.Count(got, "|") != 3 {
@@ -132,7 +134,7 @@ func TestSearch(t *testing.T) {
 	}
 	e.Faces(false)
 	var n int
-	if e.DB.QueryRow(`SELECT COUNT(*) FROM faces`).Scan(&n); n != 0 || len(e.People()) != 0 {
+	if e.DB.QueryRow(`SELECT COUNT(*) FROM faces`).Scan(&n); n != 0 || len(e.People(2)) != 0 {
 		t.Error("faces were kept")
 	}
 }
@@ -210,6 +212,108 @@ func TestRightClick(t *testing.T) {
 		t.Errorf("%+v", o)
 	}
 	want(t, out, "scan 1.jpg", "data.csv")
+}
+
+func TestSamePerson(t *testing.T) {
+	t.Parallel()
+	photos := map[string]string{
+		"sheet.jpg": "100,0,0 98,20,0 99,0,14 0,0,100", // passport photos of one person, three times, and someone else
+		"boy.jpg":   "30,95,0", "boy2.jpg": "31,95,0",  // the same person as a child: too different to join, enough to ask
+		"other.jpg": "0,0,100",
+	}
+	for n, c := range photos {
+		photos[n] = "shows:nothing " + c
+	}
+	e, _ := setup(t, false, photos)
+	eyes(e)
+	e.photo = func(b []byte, page bool) (s vision.Sight, err error) {
+		s.Print = []byte{1}
+		for i, w := range strings.Fields(string(b)) {
+			if p := strings.Split(w, ","); len(p) == 3 && len(w) < 12 && !strings.ContainsFunc(w, unicode.IsLetter) && w[0] < 0x80 {
+				f := vision.Face{Size: 90 - i, Pic: pic}
+				for _, x := range p {
+					n, _ := strconv.Atoi(x)
+					f.Print = append(f.Print, byte(n))
+				}
+				s.Faces = append(s.Faces, f)
+			}
+		}
+		return
+	}
+	e.force.Store(true)
+	e.round(true)
+	all := e.People(1)
+	if len(all) != 3 || e.Status().Same != 1 {
+		t.Fatalf("%+v %d", all, e.Status().Same)
+	}
+	q := e.Questions()
+	a, b := q[0].A, q[0].B
+	if err := e.Different(a.ID, b.ID, true); err != nil || len(e.Questions()) != 0 {
+		t.Error("asked again after the answer", err)
+	}
+	e.Different(a.ID, b.ID, false)
+	if len(e.Questions()) != 1 {
+		t.Error("the answer was not taken back")
+	}
+	e.NamePerson(b.ID, "Teja")
+	was, err := e.Same([]int64{a.ID, b.ID})
+	if p := e.People(1); err != nil || len(p) != 2 || p[0].Name != "Teja" || p[0].Files != 3 || p[0].Looks != 2 || len(e.Questions()) != 0 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	if n := len(e.Search("teja", "", 0)); n != 3 {
+		t.Error("found", n)
+	}
+	if e.Restore(was); len(e.People(1)) != 3 {
+		t.Error("joining was not undone")
+	}
+	e.Same([]int64{a.ID, b.ID})
+	looks := e.Looks(a.ID)
+	if len(looks) != 2 {
+		t.Fatalf("%+v", looks)
+	}
+	was, err = e.Split(looks[0].ID)
+	if p := e.People(1); err != nil || len(p) != 3 || p[0].Name != "Teja" || p[1].Name != "" || len(e.Questions()) != 0 {
+		t.Fatalf("%+v %v", p, err)
+	}
+	e.Restore(was)
+	was, _ = e.HidePerson(looks[1].ID)
+	if len(e.People(1)) != 1 {
+		t.Error("not hidden")
+	}
+	e.Restore(was)
+	var face int64
+	e.DB.QueryRow(`SELECT f.id FROM faces f JOIN files x ON x.id=f.file WHERE x.name='boy.jpg'`).Scan(&face)
+	e.NotThem(face)
+	if p := e.People(1); len(p) != 3 || p[0].Files != 2 || len(e.Questions()) != 0 {
+		t.Errorf("%+v", p)
+	}
+	if _, err := e.Same([]int64{a.ID}); err == nil {
+		t.Error("one person was joined")
+	}
+}
+
+// In version 3, rows with the same name were one person.
+func TestVersion3PeopleCarryOver(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, _ := sql.Open("sqlite", "file:"+filepath.ToSlash(filepath.Join(dir, "index.db")))
+	for _, q := range append(append([]string{schema}, added...), `INSERT INTO people(id,name) VALUES(1,''),(2,'Teja'),(3,''),(4,'Teja')`,
+		`INSERT INTO faces(file,person,size,print,pic) VALUES(1,1,1,x'01',x'01'),(1,2,1,x'01',x'01'),(1,3,1,x'01',x'01'),(2,4,1,x'01',x'01')`) {
+		if _, err := db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db.Close()
+	for range 2 {
+		e, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p := e.People(1); len(p) != 3 || p[0].Name != "Teja" || p[0].ID != 2 || p[0].Files != 2 || p[0].Looks != 2 {
+			t.Errorf("%+v", p)
+		}
+		e.Close()
+	}
 }
 
 func TestVersion2IndexCarriesOver(t *testing.T) {

@@ -4,7 +4,7 @@ const main = $('#main');
 const start = new URLSearchParams(location.search); // a view or a folder, when the right-click menu opened this window
 history.replaceState(null, '', '/'); // the key in the address works once; a reload must not ask with it again
 
-let view = start.get('view') || 'search'; // search, renamed, check, copies, folders or settings
+let view = start.get('view') || 'search'; // search, people, renamed, check, copies, folders or settings
 let status = {};
 let seen = '';        // the counts the current list was drawn with
 let offline = false;
@@ -73,6 +73,7 @@ const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 /* ---------- menu ---------- */
 const MENU = [
   ['search', 'search', 'Search', () => 0],
+  ['people', 'person', 'People', s => s.same],
   ['renamed', 'ready', 'Renamed', s => s.renamed],
   ['check', 'check', 'To check', s => s.check],
   ['copies', 'copies', 'Copies', s => s.copies],
@@ -87,7 +88,7 @@ function nav() {
   MENU.forEach(([id, , , count], i) => {
     const b = box.children[i], n = count(status) || 0;
     if (id === view) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current');
-    b.classList.toggle('call', id === 'check' && n > 0);
+    b.classList.toggle('call', (id === 'check' || id === 'people') && n > 0);
     b.lastChild.textContent = n ? num(n) : '';
   });
 }
@@ -322,14 +323,14 @@ function offers(all, idle) {
   const list = [];
   if (find.who) list.push({ id: 'who', who: all.people.find(p => p.id === find.who.id) || find.who });
   if (idle) {
-    if (all.people.length) list.push({ id: 'people', title: 'People', people: all.people });
+    if (all.people.length) list.push({ id: 'people', title: 'People', people: all.people, same: status.same });
     if (all.places.length) list.push({ id: 'places', title: 'Places', ic: 'place', groups: all.places });
     if (all.types.length) list.push({ id: 'types', title: 'Papers', ic: 'doc', groups: all.types });
   }
   keyed($('#offers'), list, o => o.id, o => o.who ? h('div', { class: 'who' }, h('img', { src: '/api/face?id=' + o.who.face, alt: '', width: 68, height: 68 }),
     h('div', {}, h('h3', {}, o.who.name || 'Who is this?'), h('p', {}, o.who.name ? '' : 'Give a name once. Then you find all their photos by name.')),
-    h('div', { class: 'do' }, btn(o.who.name ? 'Change name' : 'Add a name', 'person', () => naming(o.who), { class: 'btn main' }), btn('Not needed', null, guard(async () => { await post('person/hide', { id: o.who.id }); searchNow({ who: null }, true); }), { class: 'btn quiet' }), tool('Back to all files', 'close', () => searchNow({ who: null }, true))))
-    : h('section', { class: 'group' }, h('header', {}, h('h3', {}, o.title)), o.people ? h('div', { class: 'people' }, o.people.map(person))
+    h('div', { class: 'do' }, btn(o.who.name ? 'Change name' : 'Add a name', 'person', () => naming(o.who), { class: 'btn main' }), btn('Merge', 'join', () => pick(o.who.id)), btn('Not needed', null, () => hide(o.who), { class: 'btn quiet' }), tool('Back to all files', 'close', () => searchNow({ who: null }, true))))
+    : h('section', { class: 'group' }, h('header', {}, h('h3', {}, o.title), o.people && btn(o.same ? `Same person? ${num(o.same)}` : 'All people', null, () => go('people'), { class: 'btn quiet' })), o.people ? h('div', { class: 'people' }, o.people.map(person))
       : h('div', { class: 'chips' }, o.groups.slice(0, 16).map(g => h('button', { type: 'button', class: 'chip', onclick: () => searchNow({ q: o.id === 'places' ? g.name.split(', ').slice(0, 2).join(' ') : g.name }, true) }, icon(o.ic), o.id === 'places' ? g.name.split(', ')[0] : g.name, h('span', {}, num(g.files)))))));
 }
 // typeIn asks for one line of text.
@@ -344,7 +345,7 @@ function typeIn(title, text, value, yes, fn, list) {
 }
 const naming = p => typeIn('Who is this?', 'The name stays on this laptop. If you use the name of someone else in the list, they count as one person.', p.name, 'Save', async name => {
   await post('person', { id: p.id, name });
-  searchNow({ q: name, who: null }, true);
+  if (view === 'people') await refresh(); else searchNow({ q: name, who: null }, true);
   toast(`Search for ${name} any time to see these again. New photos get the name too.`);
 }, everyone.filter(x => x.name).map(x => x.name));
 const teach = f => typeIn('What do you call this kind of paper?', 'Namakaran remembers the words printed on it, and gives other papers like it this name, with the person and the date.', f.type || '', 'Remember', async name => {
@@ -372,6 +373,82 @@ const details = guard(async id => {
   if (!dlg.open) dlg.showModal();
   dlg.scrollTop = 0;
 });
+
+/* ---------- people ---------- */
+let picking = null;      // the people chosen to be merged, while choosing
+const later = new Set(); // questions answered with "Not sure"; they come back with a new window
+const pairOf = q => Math.min(q.a.id, q.b.id) + '-' + Math.max(q.a.id, q.b.id);
+const pick = id => { picking = new Set(id ? [id] : []); return go('people'); };
+const stopPicking = () => { picking = null; return go('people'); };
+// undoable says what changed and offers to take it back. rows is how the people were before.
+const undoable = (text, rows) => toast(text, 'Undo', guard(async () => { await post('person/restore', { rows }); await refresh(); }));
+const hide = guard(async p => {
+  const rows = await post('person/hide', { id: p.id });
+  find.who = null;
+  await refresh();
+  undoable(`${p.name || 'This face'} is off the list. The photos stay.`, rows);
+});
+const merge = guard(async ids => {
+  const rows = await post('person/same', { ids }), name = rows.find(r => r.name)?.name;
+  picking = null;
+  await refresh();
+  undoable(name ? `Merged. All of them are ${name} now.` : 'Merged into one person.', rows);
+});
+const answer = (q, how) => guard(async () => {
+  if (how === 'same') await merge([q.a.id, q.b.id]);
+  else if (how === 'later') { later.add(pairOf(q)); await render(); }
+  else {
+    const ids = [q.a.id, q.b.id];
+    await post('person/different', { ids, on: true });
+    await refresh();
+    toast('They stay two people.', 'Undo', guard(async () => { await post('person/different', { ids, on: false }); await refresh(); }));
+  }
+  main.querySelector('.ask .main')?.focus();
+});
+const shot = (id, n) => h('img', { src: '/api/face?id=' + id, alt: '', width: n, height: n });
+function question(q) {
+  const side = p => h('div', {}, shot(p.face, 128), h('b', { class: p.name ? '' : 'dim' }, p.name || 'No name yet'), h('small', {}, files(p.files)), p.more && h('div', { class: 'more-faces' }, p.more.map(id => shot(id, 44))));
+  return h('section', { class: 'card ask' }, h('h3', {}, q.a.name || q.b.name ? `Are both of these ${q.a.name || q.b.name}?` : 'Is this the same person?'), h('p', { class: 'dim' }, q.left > 1 ? `${num(q.left)} questions` : 'Last question'),
+    h('div', { class: 'pair' }, side(q.a), side(q.b)),
+    h('div', { class: 'end' }, btn('Not sure', null, answer(q, 'later'), { class: 'btn quiet' }), btn('Different', 'close', answer(q, 'different')), btn('Same person', 'ready', answer(q, 'same'), { class: 'btn main' })));
+}
+function whois(p) {
+  return guard(async () => {
+    const looks = p.looks > 1 ? await get('looks?id=' + p.id) : [];
+    const act = fn => () => { dlg.close(); return fn(); };
+    put(dlg, h('h2', { id: 'dlgTitle' }, p.name || 'Who is this?'), looks.length < 2 ? h('div', { class: 'who' }, shot(p.face, 68), h('p', {}, files(p.files)))
+      : [h('p', {}, 'Merged from these. Take out a face that is someone else.'), h('div', { class: 'people all' }, looks.map(l => h('div', { class: 'person' }, shot(l.face, 68), h('span', {}, files(l.files)),
+        h('button', { type: 'button', class: 'not', onclick: act(guard(async () => { const rows = await post('person/split', { id: l.id }); await refresh(); undoable('Taken out. It is someone without a name now.', rows); })) }, 'Take out'))))],
+      h('div', { class: 'end wrap' }, btn('Not needed', null, act(() => hide(p)), { class: 'btn quiet' }), btn('Merge', 'join', act(() => pick(p.id))), btn(p.name ? 'Change name' : 'Add a name', 'person', () => naming(p)),
+        btn('See photos', 'image', act(() => { Object.assign(find, p.name ? { q: p.name, who: null } : { q: '', who: p }, { kind: '', most: 0 }); return go('search'); }), { class: 'btn main' })), tool('Close', 'close', () => dlg.close(), 'shut'));
+    if (!dlg.open) dlg.showModal();
+  });
+}
+async function people() {
+  const { same: all, people: list } = await get('people');
+  if (view !== 'people') return;
+  everyone = list;
+  if (picking) picking = new Set(list.map(p => p.id).filter(id => picking.has(id)));
+  const asks = all.filter(q => !later.has(pairOf(q))), n = picking?.size;
+  const body = frame('People', picking ? 'Click everyone who is the same person.' : list.length ? 'Name a person once, and find all their photos.' : '',
+    picking ? [btn('Cancel', null, stopPicking, { class: 'btn quiet' }), btn(n > 1 ? `Merge ${num(n)}` : 'Merge', 'join', () => merge([...picking]), { class: 'btn main', disabled: n < 2 })]
+      : list.length > 1 && [btn('Merge people', 'join', () => pick())]);
+  if (!list.length) {
+    return keyed(body, [0], () => 'none', () => empty('person', 'No people yet', status.ai?.sees ? 'Faces in your photos show up here. You can switch this on or off in Settings.' : 'To find people in photos, download the local AI above.'));
+  }
+  const many = list.filter(p => p.name || p.files > 1), one = list.filter(p => !p.name && p.files < 2), parts = [];
+  if (!picking && asks.length) parts.push({ id: 'ask', q: { ...asks[0], left: asks.length } });
+  else if (!picking && all.length) parts.push({ id: 'later', n: all.length });
+  if (many.length) parts.push({ id: 'many', title: '', people: many });
+  if (one.length) parts.push({ id: 'one', title: 'In one file', people: one });
+  keyed(body, parts.map(p => ({ ...p, people: p.people && 1 })), p => p.id, p => p.q ? question(p.q)
+    : p.n ? h('p', { class: 'later' }, `${p.n === 1 ? '1 question' : num(p.n) + ' questions'} left for later.`, btn('Ask again', null, () => { later.clear(); render(); }, { class: 'btn quiet' }))
+      : h('section', { class: 'group' }, p.title && h('header', {}, h('h3', {}, p.title)), h('div', { class: 'people all' })));
+  for (const p of parts) {
+    if (p.people) keyed(body.querySelector(`[data-key="${p.id}"] .people`), p.people.map(x => ({ ...x, on: picking && picking.has(x.id) })), x => x.id, ({ on, ...x }) => h('button', { type: 'button', class: 'person', 'aria-pressed': on === null ? null : String(on), title: `${x.name || 'No name yet'}, ${files(x.files)}`,
+      onclick: on === null ? whois(x) : () => { if (!picking.delete(x.id)) picking.add(x.id); people().then(() => main.querySelector(`.person[data-key="${x.id}"]`)?.focus()); } }, h('img', { src: '/api/face?id=' + x.face, alt: '', width: 68, height: 68, loading: 'lazy' }), on && h('i', {}, icon('ready')), h('span', { class: x.name ? '' : 'dim' }, x.name || 'Who is this?')));
+  }
+}
 
 /* ---------- renamed ---------- */
 const past = new Map();
@@ -580,13 +657,13 @@ async function choose(first = '') {
 }
 
 /* ---------- updates ---------- */
-const VIEWS = { search, renamed, check, copies, folders, settings };
+const VIEWS = { search, people, renamed, check, copies, folders, settings };
 const render = guard(async () => {
   if (!status.folders && !status.files && !status.renamed && view !== 'folders' && view !== 'settings') return welcome();
   if (main.querySelector('.hello')) main.replaceChildren();
   await VIEWS[view]();
 });
-const counts = () => [status.renamed, status.check, status.copies, status.folders, status.last, status.ai.ready, status.ai.loading, (view === 'folders' || view === 'search') && status.files, view === 'search' && Math.ceil(status.learn / 20), status.ai.sees].join();
+const counts = () => [status.renamed, status.check, status.copies, status.folders, status.last, status.ai.ready, status.ai.loading, (view === 'folders' || view === 'search' || view === 'people') && status.files, (view === 'search' || view === 'people') && Math.ceil(status.learn / 20), status.same, status.ai.sees].join();
 async function refresh() {
   status = await get('status');
   seen = counts();

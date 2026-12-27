@@ -108,7 +108,9 @@ Settings has a switch for the menu. The version without installing adds it only 
 
 Click a file to see its picture, date, place, people, words and how long it is valid. A paper that has run out is marked in red.
 
-**People.** Faces that are in more than one photo show up at the top. Click one and add a name once. From then on that name finds all their photos, and new photos get it in their file name: `Teja standing on beach in Calangute Goa 2026-04-12.jpg`. If Namakaran took two faces for two people, give both the same name. If it matched a face wrongly, open the photo and choose **Not them**. Faces and names stay on your computer, and one switch in Settings deletes them all.
+**People.** Faces that are in more than one photo show up at the top. Click one and add a name once. From then on that name finds all their photos, and new photos get it in their file name: `Teja standing on beach in Calangute Goa 2026-04-12.jpg`. Faces and names stay on your computer, and one switch in Settings deletes them all.
+
+**The same person twice?** The **People** tab shows two faces that look alike and asks: **Same person**, **Different** or **Not sure**. You can also choose **Merge people** and click everyone who is the same person, for example a child photo and a photo of today. Every answer can be undone, and later you can take a face out again: click the person and choose **Take out**. If a face was matched wrongly in one photo, open the photo and choose **Not them**.
 
 **Your own names for papers.** If you call a paper something else, such as "10th Class Short Memo", open it and choose **Name papers like this**. Namakaran remembers the words printed on it and gives the next ones that name, with the person and the date.
 

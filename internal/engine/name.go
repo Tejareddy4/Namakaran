@@ -186,6 +186,9 @@ func (e *Engine) round(look bool) {
 	e.askAI()
 	e.nameCopies()
 	e.learnAll()
+	if e.askAgain.Load() {
+		e.Questions()
+	}
 	e.setLast()
 }
 
@@ -603,6 +606,7 @@ type Status struct {
 	Check   int    `json:"check"`
 	Copies  int    `json:"copies"`
 	Folders int    `json:"folders"`
+	Same    int64  `json:"same"`  // pairs of people that may be one
 	Learn   int    `json:"learn"` // files that the search does not know completely yet
 	Wait    string `json:"wait"`  // why learning waits: battery, memory or error
 	AI      struct {
@@ -619,6 +623,7 @@ type Status struct {
 func (e *Engine) Status() Status {
 	s := Status{Busy: e.busy.Load()}
 	s.AI.Ready, s.AI.Sees = e.ready(), e.sees()
+	s.Same = e.questions.Load()
 	var fresh int
 	e.DB.QueryRow(`SELECT COUNT(*) FROM files WHERE ` + e.unlearned()).Scan(&s.Learn)
 	e.DB.QueryRow(`SELECT COUNT(*),COALESCE(SUM(state IN ('new','wait') AND cloud=0),0),COALESCE(SUM(state='new' AND cloud=0),0),COALESCE(SUM(state IN ('plan','stuck')),0),COALESCE(SUM(twin<>0),0) FROM files`).

@@ -198,6 +198,7 @@ type input struct {
 	On    bool          `json:"on"`
 	Deep  bool          `json:"deep"`
 	Auto  bool          `json:"auto"`
+	Rows  []engine.Row  `json:"rows"`
 }
 
 func post(m *http.ServeMux, path string, fn func(in input) (any, error)) {
@@ -255,7 +256,18 @@ func (s *Server) routes(m *http.ServeMux) {
 	})
 	post(m, "/api/warm", func(input) (any, error) { e.Warm(); return nil, nil })
 	post(m, "/api/person", func(in input) (any, error) { return nil, e.NamePerson(in.ID, in.Name) })
-	post(m, "/api/person/hide", func(in input) (any, error) { return nil, e.HidePerson(in.ID) })
+	post(m, "/api/person/hide", func(in input) (any, error) { return e.HidePerson(in.ID) })
+	get("/api/people", func(*http.Request) any { return map[string]any{"same": e.Questions(), "people": e.People(1)} })
+	get("/api/looks", func(r *http.Request) any { return e.Looks(number(r, "id")) })
+	post(m, "/api/person/same", func(in input) (any, error) { return e.Same(in.IDs) })
+	post(m, "/api/person/different", func(in input) (any, error) {
+		if len(in.IDs) != 2 {
+			return nil, fmt.Errorf("two people are needed")
+		}
+		return nil, e.Different(in.IDs[0], in.IDs[1], in.On)
+	})
+	post(m, "/api/person/split", func(in input) (any, error) { return e.Split(in.ID) }) // the id of the look
+	post(m, "/api/person/restore", func(in input) (any, error) { return nil, e.Restore(in.Rows) })
 	post(m, "/api/person/not", func(in input) (any, error) { return nil, e.NotThem(in.ID) }) // the id of the face
 	post(m, "/api/faces", func(in input) (any, error) { return nil, e.Faces(in.On) })
 	post(m, "/api/teach", func(in input) (any, error) {

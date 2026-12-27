@@ -36,7 +36,7 @@ CREATE TABLE IF NOT EXISTS batches(id INTEGER PRIMARY KEY, at INTEGER NOT NULL, 
 CREATE TABLE IF NOT EXISTS moves(id INTEGER PRIMARY KEY, batch INTEGER NOT NULL, src TEXT NOT NULL, dst TEXT NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS moves_batch ON moves(batch);
 CREATE TABLE IF NOT EXISTS prints(file INTEGER PRIMARY KEY, print BLOB NOT NULL);
--- A person can have several rows with the same name, one for each look: with a beard, as a child.
+-- A person can have several rows, one for each look: with a beard, as a child.
 CREATE TABLE IF NOT EXISTS people(id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '', hide INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS faces(id INTEGER PRIMARY KEY, file INTEGER NOT NULL, person INTEGER NOT NULL, size INTEGER NOT NULL, print BLOB NOT NULL, pic BLOB NOT NULL);
 CREATE INDEX IF NOT EXISTS faces_file ON faces(file);
@@ -67,6 +67,16 @@ var added = []string{
 	`PRAGMA user_version=3`,
 }
 
+// Added in version 4: a row in people is one group of faces, and who says which person it belongs to. Before, rows with
+// the same name were one person. apart holds the pairs that the person called different.
+var joined = []string{
+	`ALTER TABLE people ADD COLUMN who INTEGER NOT NULL DEFAULT 0`,
+	`UPDATE people SET who=COALESCE((SELECT MIN(q.id) FROM people q WHERE q.name<>'' AND q.name=people.name),id)`,
+	`CREATE INDEX people_who ON people(who)`,
+	`CREATE TABLE apart(a INTEGER NOT NULL, b INTEGER NOT NULL, PRIMARY KEY(a,b)) WITHOUT ROWID`,
+	`PRAGMA user_version=4`,
+}
+
 // Engine is the app's core.
 type Engine struct {
 	DB   *sql.DB
@@ -87,17 +97,19 @@ type Engine struct {
 	// Show opens the window on a view, when files that someone right-clicked need a decision.
 	Show func(view string)
 
-	mu      sync.Mutex // one writer at a time
-	busy    atomic.Bool
-	paused  atomic.Bool
-	force   atomic.Bool
-	rush    atomic.Bool       // someone right-clicked a file and waits for its name
-	centres map[int64]*centre // the average face of each person; nil until needed, guarded by mu
-	batch   int64             // history entry for the automatic renames of this round
-	prog    progress
-	wake    chan struct{}
-	rewatch chan struct{}
-	stop    chan struct{}
+	mu        sync.Mutex // one writer at a time
+	busy      atomic.Bool
+	paused    atomic.Bool
+	force     atomic.Bool
+	rush      atomic.Bool       // someone right-clicked a file and waits for its name
+	centres   map[int64]*centre // the average face of each person; nil until needed, guarded by mu
+	askAgain  atomic.Bool       // faces or people changed since Questions looked
+	questions atomic.Int64      // how many there are
+	batch     int64             // history entry for the automatic renames of this round
+	prog      progress
+	wake      chan struct{}
+	rewatch   chan struct{}
+	stop      chan struct{}
 }
 
 type progress struct {
@@ -146,6 +158,7 @@ func Open(dir string) (*Engine, error) {
 	e.look, e.ready, e.title, e.see = e.read.Look, e.AI.Ready, e.AI.Title, e.AI.See
 	e.sees, e.photo, e.words = e.AI.Sees, e.read.Photo, e.read.Words
 	e.paused.Store(e.Get("paused") != "")
+	e.askAgain.Store(true) // counts the questions in the first round
 	e.recover()
 	return e, nil
 }
@@ -166,17 +179,19 @@ func prepare(db *sql.DB) error {
 	if _, err := db.Exec(schema); err != nil {
 		return err
 	}
-	if version >= 3 {
-		return nil
-	}
 	tx, err := db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	for _, q := range added {
-		if _, err := tx.Exec(q); err != nil {
-			return err
+	for i, step := range [][]string{added, joined} {
+		for _, q := range step {
+			if version >= 3+i {
+				break
+			}
+			if _, err := tx.Exec(q); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit()

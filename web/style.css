@@ -150,6 +150,22 @@ progress:indeterminate::-webkit-progress-bar { background: none; }
 .person:hover img { box-shadow: 0 0 0 3px var(--brass); }
 .person span { max-width: 84px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dim { color: var(--dim); }
+.people.all { flex-wrap: wrap; gap: 18px 14px; overflow: visible; }
+.person { position: relative; }
+.person[aria-pressed=true] img { box-shadow: 0 0 0 3px var(--green); }
+.person i { position: absolute; top: 46px; right: 6px; display: grid; border-radius: 50%; background: var(--green); color: var(--on-green); }
+.card.ask { padding: 18px; margin-bottom: 24px; text-align: center; }
+.ask h3 { font-size: 17px; text-wrap: balance; }
+.pair { display: flex; justify-content: center; gap: clamp(20px, 8vw, 72px); margin: 16px 0 6px; }
+.pair > div { display: grid; justify-items: center; align-content: start; gap: 4px; width: 200px; min-width: 0; }
+.pair img { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; background: var(--hover); box-shadow: 0 0 0 1px var(--line); }
+.pair > div > img { width: 128px; height: 128px; margin-bottom: 6px; }
+.pair small { color: var(--dim); }
+.pair b { max-width: 100%; overflow-wrap: anywhere; }
+.more-faces { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 6px; }
+.ask .end { justify-content: center; flex-wrap: wrap; padding: 10px 0 0; }
+.later { display: flex; align-items: center; gap: 8px; margin-bottom: 16px; color: var(--dim); }
+.end.wrap { flex-wrap: wrap; }
 .person .not { min-height: 32px; color: var(--dim); font-size: 12px; text-decoration: underline; }
 .who { display: flex; align-items: center; gap: 16px; margin-bottom: 18px; }
 .who > div:nth-child(2) { flex: 1; }

@@ -230,7 +230,7 @@ type Overview struct {
 
 // Overview lists the people, places and types of papers.
 func (e *Engine) Overview() Overview {
-	return Overview{e.People(), e.groups("place"), e.groups("type")}
+	return Overview{e.People(2), e.groups("place"), e.groups("type")}
 }
 
 // Details is everything Namakaran knows about one file.
