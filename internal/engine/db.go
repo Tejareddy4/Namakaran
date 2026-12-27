@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS settings(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS folders(id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, deep INTEGER NOT NULL DEFAULT 0, auto INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS files(
   id INTEGER PRIMARY KEY, path TEXT NOT NULL, key TEXT NOT NULL UNIQUE, root INTEGER NOT NULL, dir TEXT NOT NULL, name TEXT NOT NULL, ext TEXT NOT NULL,
-  kind TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, cloud INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL, size INTEGER NOT NULL, mtime INTEGER NOT NULL, cloud INTEGER NOT NULL DEFAULT 0, seen INTEGER NOT NULL DEFAULT 0, -- seen: only for versions before 2.4
   part TEXT NOT NULL DEFAULT '', full TEXT NOT NULL DEFAULT '', twin INTEGER NOT NULL DEFAULT 0,
   state TEXT NOT NULL, newname TEXT NOT NULL DEFAULT '', why TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', sure INTEGER NOT NULL DEFAULT 0,
   note TEXT NOT NULL DEFAULT '', text TEXT NOT NULL DEFAULT '', thumb BLOB);
@@ -71,6 +71,7 @@ type progress struct {
 	Base              int // files finished before the AI phase began
 	Began             time.Time
 	Last              int64
+	Looks, New        int
 	AIError           string
 	Got               int64
 	Cancel            context.CancelFunc // set while the model is being downloaded

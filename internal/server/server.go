@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -37,7 +38,10 @@ type Server struct {
 	Secret  string // lets a second launch of the app ask this one to open its window
 	mu      sync.Mutex
 	tickets map[string]time.Time // one-time keys used to open the window
+	static  http.HandlerFunc
 }
+
+var types = map[string]string{"": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".png": "image/png"}
 
 func key() string { b := make([]byte, 24); rand.Read(b); return hex.EncodeToString(b) }
 
@@ -49,6 +53,13 @@ func (s *Server) Start(port int) (int, error) {
 	}
 	s.port = l.Addr().(*net.TCPAddr).Port
 	s.cookie, s.Secret, s.tickets = key(), key(), map[string]time.Time{}
+	files := http.FileServerFS(s.Web)
+	s.static = func(w http.ResponseWriter, r *http.Request) {
+		if t := types[path.Ext(r.URL.Path)]; t != "" { // otherwise Go first reads every file type in the Windows registry, 0.1 to 0.3 s
+			w.Header().Set("Content-Type", t)
+		}
+		files.ServeHTTP(w, r)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /open", s.open)
 	another := func(fn func()) http.HandlerFunc { // calls from a second launch of the app
@@ -64,7 +75,7 @@ func (s *Server) Start(port int) (int, error) {
 	mux.HandleFunc("POST /stop", another(s.quitSoon))
 	api := http.NewServeMux()
 	s.routes(api)
-	api.Handle("GET /", http.FileServerFS(s.Web))
+	api.Handle("GET /", s.static)
 	mux.Handle("/", s.guard(api))
 	hs := &http.Server{Handler: s.headers(mux), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	go hs.Serve(l)
@@ -94,9 +105,10 @@ func (s *Server) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: s.cookieName(), Value: s.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode})
-	// A page, not a redirect: a strict cookie is not sent on a redirect that began outside the browser.
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	fmt.Fprint(w, `<!doctype html><meta http-equiv="refresh" content="0;url=/"><title>Namakaran</title><link rel="icon" href="data:,">`)
+	// The screen itself, not a redirect: that saves a page load, and a strict cookie is not sent on a redirect that
+	// began outside the browser. The script takes the used key out of the address.
+	r.URL.Path = "/"
+	s.static(w, r)
 }
 
 // quitSoon lets the answer reach the caller first.
@@ -202,7 +214,10 @@ func (s *Server) routes(m *http.ServeMux) {
 		w.Write(b)
 	})
 
-	post(m, "/api/scan", func(input) (any, error) { e.Wake(); return nil, nil })
+	post(m, "/api/scan", func(input) (any, error) {
+		again, looks := e.Look()
+		return map[string]any{"again": again, "looks": looks}, nil
+	})
 	post(m, "/api/pause", func(in input) (any, error) { e.Pause(in.On); return nil, nil })
 	post(m, "/api/force", func(input) (any, error) { e.Force(); return nil, nil })
 	post(m, "/api/rename", func(in input) (any, error) { return e.Rename(in.Files), nil })

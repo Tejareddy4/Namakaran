@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"testing"
@@ -349,5 +350,72 @@ func TestOriginalStaysTheOriginal(t *testing.T) {
 	l := e.List("copies")
 	if len(l) != 1 || l[0].Name != "Kaveri bill for Dad (2).txt" {
 		t.Fatalf("%+v", l)
+	}
+}
+
+// A look the person asks for must find new files, try the ones without a name again, and say when it is done.
+func TestLookAgain(t *testing.T) {
+	t.Parallel()
+	e, in := setup(t, true, map[string]string{"scan1.jpg": "broken", "Trip to Goa.jpg": "shows:Beach", "Old trip.jpg": "shows:Hill"})
+	if l := e.List("check"); len(l) != 1 || l[0].State != "stuck" {
+		t.Fatalf("%+v", l)
+	}
+	e.look = func(string, string) (string, []byte, error) { return "", pic, nil } // it can be opened now
+	os.WriteFile(filepath.Join(in, "scan2.jpg"), []byte("shows:Blue bus"), 0o644)
+	os.Remove(filepath.Join(in, "Old trip.jpg"))
+	again, looks := e.Look()
+	<-e.wake // as the background loop does
+	e.force.Store(true)
+	e.round(true)
+	s := e.Status()
+	if again != 1 || s.Looks != looks || s.New != 1 || s.Files != 3 || s.Check != 0 {
+		t.Fatalf("again %d, looks %d, %+v", again, looks, s)
+	}
+	want(t, in, "Broken.jpg", "Blue bus.jpg", "Trip to Goa.jpg")
+	e.round(true)
+	if s := e.Status(); s.New != 0 || s.Files != 3 {
+		t.Fatalf("an unchanged folder: %+v", s)
+	}
+}
+
+func TestNewFilesInInnerFoldersAreNoticed(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("only Windows reports changes")
+	}
+	dir, stop, ended, got := t.TempDir(), make(chan struct{}), make(chan error, 1), make(chan string, 99) // got: only what is worth a look
+	os.MkdirAll(filepath.Join(dir, "a", "b"), 0o755)
+	go func() {
+		ended <- sys.WatchTree(dir, true, stop, func(n string, added bool) {
+			if worthALook(n, added) {
+				got <- n
+			}
+		})
+	}()
+	time.Sleep(300 * time.Millisecond)
+	os.WriteFile(filepath.Join(dir, "a", "b", "నా ఫోటో.jpg"), []byte("x"), 0o644)
+	if err := os.Rename(filepath.Join(dir, "a"), filepath.Join(dir, "c")); err != nil {
+		t.Error("an inner folder is locked:", err)
+	}
+	for _, n := range []string{filepath.Join("a", "b", "నా ఫోటో.jpg"), "c"} { // the new file, then the folder under its new name
+		for found := false; !found; {
+			select {
+			case x := <-got:
+				found = x == n
+			case <-time.After(5 * time.Second):
+				t.Fatal("not reported: ", n)
+			}
+		}
+	}
+	if worthALook(filepath.Join("node_modules", "x", "1.png"), true) || worthALook("a", false) || worthALook("film.crdownload", true) {
+		t.Error("woken for nothing")
+	}
+	close(stop)
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("it did not stop")
 	}
 }

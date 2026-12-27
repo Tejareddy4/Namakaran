@@ -291,6 +291,72 @@ func long(p string) string {
 	return `\\?\` + p
 }
 
+// WatchTree calls changed with the path inside dir of every file or folder that appears, changes or goes, until stop
+// is closed; added is true for one that appears. It calls changed with "" when Windows had too much to report at once. One handle covers all inner folders,
+// so people can still rename and delete those.
+func WatchTree(dir string, deep bool, stop <-chan struct{}, changed func(name string, added bool)) error {
+	p, err := windows.UTF16PtrFromString(long(dir))
+	if err != nil {
+		return err
+	}
+	h, err := windows.CreateFile(p, windows.FILE_LIST_DIRECTORY, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil,
+		windows.OPEN_EXISTING, windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OVERLAPPED, 0)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	event, err := windows.CreateEvent(nil, 1, 0, nil)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(event)
+	// Windows writes here while the call is pending. The goroutine below shares it, which keeps it at a fixed place.
+	w := &struct {
+		buf [16 << 10]uint32 // 64 KB, the most a network drive accepts
+		ov  windows.Overlapped
+	}{}
+	done := make(chan struct{})
+	ended := make(chan struct{})
+	defer func() { close(done); <-ended }()
+	go func() {
+		defer close(ended)
+		select {
+		case <-stop:
+			windows.CancelIoEx(h, &w.ov)
+		case <-done:
+		}
+	}()
+	for {
+		w.ov = windows.Overlapped{HEvent: event}
+		if err := windows.ReadDirectoryChanges(h, (*byte)(unsafe.Pointer(&w.buf)), uint32(unsafe.Sizeof(w.buf)), deep,
+			windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME|windows.FILE_NOTIFY_CHANGE_SIZE|windows.FILE_NOTIFY_CHANGE_LAST_WRITE, nil, &w.ov, 0); err != nil {
+			return err
+		}
+		select {
+		case <-stop: // it closed before there was anything to cancel
+			windows.CancelIoEx(h, &w.ov)
+		default:
+		}
+		var n uint32
+		if err := windows.GetOverlappedResult(h, &w.ov, &n, true); errors.Is(err, windows.ERROR_OPERATION_ABORTED) {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if n == 0 {
+			changed("", false)
+		}
+		for at := uint32(0); n > 0; {
+			i := (*windows.FileNotifyInformation)(unsafe.Add(unsafe.Pointer(&w.buf), at))
+			changed(windows.UTF16ToString(unsafe.Slice(&i.FileName, i.FileNameLength/2)), i.Action == windows.FILE_ACTION_ADDED || i.Action == windows.FILE_ACTION_RENAMED_NEW_NAME)
+			if i.NextEntryOffset == 0 {
+				break
+			}
+			at += i.NextEntryOffset
+		}
+	}
+}
+
 // MoveNoReplace moves a file and fails if the target already exists.
 func MoveNoReplace(src, dst string) error {
 	s, err := windows.UTF16PtrFromString(long(src))

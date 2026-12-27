@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/image/draw"
@@ -67,9 +69,32 @@ func (p *proc) start() error {
 	return nil
 }
 
+// Lanes is how many files can be read at the same time.
+const Lanes = 2
+
+type pool [Lanes]proc
+
+// ask uses the first helper that is free, so a second one only starts when two files are read at once.
+func (l *pool) ask(q, a any) error {
+	for i := range l {
+		if l[i].mu.TryLock() {
+			defer l[i].mu.Unlock()
+			return l[i].ask(q, a)
+		}
+	}
+	l[0].mu.Lock()
+	defer l[0].mu.Unlock()
+	return l[0].ask(q, a)
+}
+
+func (l *pool) close() {
+	for i := range l {
+		l[i].close()
+	}
+}
+
+// ask sends one question. The caller holds the lock.
 func (p *proc) ask(q, a any) error {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	if p.timer != nil {
 		p.timer.Stop()
 	}
@@ -111,21 +136,32 @@ func (p *proc) ask(q, a any) error {
 // Reader reads files in helper processes, so a broken file can never crash or bloat the main app.
 type Reader struct {
 	dir        string
-	text, eyes proc
+	count      atomic.Int64
+	text, eyes pool
 }
 
-// NewReader keeps its script and one small preview in dir.
+// NewReader keeps its script and small previews in dir.
 func NewReader(dir string) *Reader {
 	r := &Reader{dir: dir}
-	r.text.limit, r.eyes.limit = time.Minute, 2*time.Minute // generous: on a busy laptop other programs go first
-	r.text.command = func() (*exec.Cmd, error) {
-		exe, err := os.Executable()
-		return exec.Command(exe, "worker"), err
+	left, _ := filepath.Glob(filepath.Join(dir, "preview*.jpg")) // after a crash
+	for _, f := range left {
+		os.Remove(f)
 	}
-	r.eyes.command = func() (*exec.Cmd, error) {
+	script := sync.OnceValues(func() (string, error) {
 		f := filepath.Join(dir, "look.ps1")
-		err := os.WriteFile(f, lookScript, 0o600)
-		return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", f), err
+		return f, os.WriteFile(f, lookScript, 0o600)
+	})
+	for i := range Lanes {
+		text, eyes := &r.text[i], &r.eyes[i]
+		text.limit, eyes.limit = time.Minute, 2*time.Minute // generous: on a busy laptop other programs go first
+		text.command = func() (*exec.Cmd, error) {
+			exe, err := os.Executable()
+			return exec.Command(exe, "worker"), err
+		}
+		eyes.command = func() (*exec.Cmd, error) {
+			f, err := script()
+			return exec.Command("powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", f), err
+		}
 	}
 	return r
 }
@@ -152,8 +188,8 @@ func (r *Reader) Taken(path string) string {
 
 // Look returns the words Windows can read in a picture, a PDF's first page or a video, and a small JPEG preview.
 func (r *Reader) Look(path, kind string) (text string, preview []byte, err error) {
-	out := filepath.Join(r.dir, "preview.jpg")
-	os.Remove(out)
+	out := filepath.Join(r.dir, fmt.Sprintf("preview%d.jpg", r.count.Add(1)))
+	defer os.Remove(out)
 	var a struct{ Text, Err string }
 	if err := r.eyes.ask(map[string]string{"path": path, "kind": kind, "out": out}, &a); err != nil {
 		return "", nil, err
@@ -162,7 +198,6 @@ func (r *Reader) Look(path, kind string) (text string, preview []byte, err error
 		return "", nil, errors.New(a.Err)
 	}
 	preview, err = os.ReadFile(out)
-	os.Remove(out)
 	return clean(a.Text), preview, err
 }
 

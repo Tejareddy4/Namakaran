@@ -1,6 +1,7 @@
 'use strict';
 const $ = s => document.querySelector(s);
 const main = $('#main');
+history.replaceState(null, '', '/'); // the key in the address works once; a reload must not ask with it again
 
 let view = 'renamed'; // renamed, check, copies, folders or settings
 let status = {};
@@ -40,9 +41,9 @@ const guard = fn => async (...a) => {
 };
 
 let toastTimer;
-function toast(text, name, fn) {
+function toast(text, name, fn, ic = 'undo') {
   const t = $('#toast'), hide = () => { t.hidden = true; };
-  put(t, h('span', {}, text), name && btn(name, 'undo', () => { hide(); fn(); }), tool('Close message', 'close', hide));
+  put(t, h('span', {}, text), name && btn(name, ic, () => { hide(); fn(); }), tool('Close message', 'close', hide));
   t.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hide, name ? 15000 : 7000);
@@ -91,7 +92,7 @@ function nav() {
 async function go(v) {
   view = v;
   main.replaceChildren();
-  nav();
+  nav(); now();
   await render();
   main.scrollTop = 0;
 }
@@ -137,6 +138,7 @@ function now() {
   let kind = 'idle', title = '', text = '', actions = [];
   const pause = () => btn('Pause', 'pause', guard(async () => { await post('pause', { on: true }); await poll(); }));
   const resume = () => btn('Carry on', 'play', guard(async () => { await post('pause', { on: false }); await poll(); }), { class: 'btn main' });
+  const again = () => btn('Look again', 'scan', look);
   const force = () => btn('Continue anyway', 'play', guard(async () => { await post('force'); await poll(); }));
 
   if (s.hold === 'paused') {
@@ -145,42 +147,42 @@ function now() {
   } else if (ai.loading) {
     kind = 'load'; title = 'Downloading the local AI'; text = `${size(ai.got)} of ${size(ai.size)}. You can keep using your laptop, or close this window.`;
     actions = [() => btn('Stop', 'close', guard(async () => { await post('ai/cancel'); await poll(); }))];
-  } else if (s.busy) {
+  } else if (s.busy || looking) {
     kind = 'work';
-    title = s.phase === 'Looking for files' ? 'Looking for files' : `${s.phase || 'Working'} ${num(Math.min(s.done + 1, total) || 1)} of ${num(total || 1)}`;
-    text = s.file; actions = [pause];
+    title = !s.busy || s.phase === 'Looking for files' ? 'Looking for files' : `${s.phase || 'Working'} ${num(Math.min(s.done + 1, total) || 1)} of ${num(total || 1)}`;
+    text = s.file; actions = [() => s.busy && pause()];
   } else if (s.hold === 'ai') {
     kind = 'ask'; title = `${files(s.left)} need${s.left === 1 ? 's' : ''} the local AI`;
     text = ai.error || 'It looks at photos, videos and letters, and gives them a name. It runs on this laptop, so your files never leave it. One free download, then no internet needed.';
-    actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' })];
+    actions = [() => btn(ai.got ? 'Carry on downloading' : `Download, ${size(ai.size)}`, 'ai', setup, { class: 'btn main' }), again];
   } else if (s.hold === 'battery') {
-    kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Namakaran waits.`; actions = [force];
+    kind = 'hold'; title = 'Waiting for the charger'; text = `${files(s.left)} still to name. Naming uses the battery faster, so Namakaran waits.`; actions = [again, force];
   } else if (s.hold === 'memory') {
-    kind = 'hold'; title = 'Waiting for free memory'; text = `${files(s.left)} still to name. Close a few programs or browser tabs. Namakaran looks again every minute.`; actions = [force];
+    kind = 'hold'; title = 'Waiting for free memory'; text = `${files(s.left)} still to name. Close a few programs or browser tabs. Namakaran looks again every minute.`; actions = [again, force];
   } else if (s.hold === 'error') {
     kind = 'ask'; title = 'The local AI stopped'; text = ai.error || 'It could not start.'; actions = [() => btn('Try again', 'scan', look, { class: 'btn main' })];
   } else {
     title = s.check ? `${files(s.check)} to check` : s.files ? 'Every name is clear' : 'No photos, videos or documents here yet';
-    text = s.check ? 'Namakaran has done the rest.' : 'New files are named soon after they arrive.';
-    actions = [() => btn('Look again', 'scan', look)];
+    text = (s.check ? 'Namakaran has done the rest.' : 'New files are named soon after they arrive.') + (s.last ? ` Last look: ${when(s.last)}.` : '');
+    actions = [() => s.check > 0 && view !== 'check' && btn('See names', 'check', () => go('check'), { class: 'btn main' }), again];
   }
 
   // Buttons are only rebuilt when the state changes, so a click or the focus is never lost to an update.
-  const key = kind + s.hold + title.replace(/[\d,]+/g, '');
+  const key = kind + s.hold + (view === 'check') + title.replace(/[\d,]+/g, '');
   if (key !== nowKey) {
     nowKey = key;
     box.dataset.kind = kind;
     put(box,
       h('span', { class: 'pic' }, icon({ idle: s.check ? 'check' : 'ready', work: 'ai', load: 'ai', ask: 'ai', hold: 'pause' }[kind])),
       h('div', { class: 'say' }, h('h2', { role: 'status' }), h('p', {}, h('span', { class: 'what' }), h('span', { class: 'eta' })), (kind === 'work' || kind === 'load') && h('progress', { 'aria-label': 'Progress' })),
-      h('div', { class: 'do' }, actions.map(a => a())));
+      h('div', { class: 'do' }, actions.map(a => a()).filter(Boolean)));
   }
   const set = (q, t) => { const e = box.querySelector(q); if (e.textContent !== t) e.textContent = t; };
   set('h2', title); set('.what', text); set('.eta', kind === 'work' && s.seconds ? left(s.seconds) : '');
   const bar = box.querySelector('progress');
   if (bar) {
     if (kind === 'load') { bar.max = ai.size; bar.value = ai.got; }
-    else if (total && s.phase !== 'Looking for files') { bar.max = total; bar.value = s.done; }
+    else if (total && s.busy && s.phase !== 'Looking for files') { bar.max = total; bar.value = s.done; }
     else bar.removeAttribute('value');
   }
   const pic = box.querySelector('.pic'), src = kind === 'work' && s.phase === 'Naming' && s.id ? '/api/thumb?id=' + s.id : '';
@@ -190,7 +192,27 @@ function now() {
     if (src) pic.append(h('img', { src, alt: '', onerror: e => e.target.remove() }));
   }
 }
-const look = guard(async () => { await post('scan'); setTimeout(poll, 150); });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let looking = false;
+// A look at a small folder takes milliseconds. Show it for a moment, then say what came out of it.
+const look = guard(async () => {
+  if (looking) return;
+  looking = true;
+  now();
+  let again, looks;
+  try {
+    ({ again, looks } = await post('scan'));
+    const from = Date.now();
+    do { await sleep(300); status = await get('status'); } while (status.looks < looks && Date.now() - from < 120000);
+    await sleep(from + 700 - Date.now());
+  } finally { looking = false; await poll(); }
+  if (status.looks < looks) return; // still busy with a large folder; the box above shows how far it is
+  const say = [status.new ? `Found ${files(status.new)} that ${status.new === 1 ? 'is' : 'are'} new or changed.` : `Nothing new in ${files(status.files)}.`];
+  if (again) say.push(`Trying again to name ${files(again)}.`);
+  const flat = !status.new && (await get('settings')).folders.some(f => !f.deep);
+  if (flat) say.push('Folders inside are left out. You can change that.');
+  toast(say.join(' '), flat && 'Folders', () => go('folders'), 'folder');
+});
 const setup = guard(async () => { await post('ai/setup'); await poll(); });
 
 /* ---------- lists ---------- */

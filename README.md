@@ -81,9 +81,11 @@ If you use the version without installing, choose **Quit** and delete its folder
 1. Open Namakaran from the Start menu.
 2. Choose a folder, such as Downloads. With **Rename without asking** on, Namakaran renames what it is sure about by itself. With it off, every name waits for your approval in **To check**.
 3. Press **Download** once to get the local AI (765 MB). Without it, Namakaran still names documents it knows, such as Aadhaar and PAN cards, invoices and marks memos. The AI is needed for photos, videos and other letters.
-4. Close the window whenever you like. Namakaran carries on near the clock and names new files as they arrive. To stop it, right-click its icon and choose **Quit**.
+4. Close the window whenever you like. Namakaran carries on near the clock and names new files within seconds after they arrive, also in folders inside the chosen one. To stop it, right-click its icon and choose **Quit**.
 
 **Renamed** shows every old and new name, with Undo for one file or a whole round. A file that got its old name back is never touched again. **Copies** lists files with exactly the same content.
+
+**Look again** goes through your folders right away, tells you what it found, and gives files that could not be named another try.
 
 ## The local AI
 
@@ -108,7 +110,6 @@ Most documents never need it: the words in photos and scans are read by the text
 - Windows reads text only in the languages installed for your user account. Add one in Windows Settings, under Language.
 - Old `.doc`, `.xls` and `.ppt` files cannot be read. They wait in **To check** for a name from you.
 - A video is named from one frame.
-- New files in the chosen folder are named within seconds; new files in folders inside it within half an hour.
 
 ## Coming from version 1
 

@@ -41,12 +41,25 @@ var reSeries = regexp.MustCompile(`(?i)^(chapter|ch|lecture|unit|module|part|wee
 
 var reNumbered = regexp.MustCompile(`^(.*[\p{L}\p{M})])[\s_\-.]*\d{1,3}$`)
 
+// known holds, for each document type, the words that say no more than the type itself.
+var known = func() (out []string) {
+	for _, t := range Types {
+		out = append(out, " "+strings.ToLower(t.Label)+" "+strings.Join(t.Strong, " ")+" "+strings.Join(t.Medium, " ")+" doc document file copy pdf scan my new ")
+	}
+	return
+}()
+
 // typeOnly reports a name such as "aadhar" or "electricity bill": true, but whose, and which one?
 func typeOnly(stem string) bool {
-	for i := range Types {
-		if addsNothing(stem, &Types[i]) {
-			return true
+	words := strings.Fields(norm(splitCamel(CopyStem(stem))))
+next:
+	for _, k := range known {
+		for _, w := range words {
+			if !strings.Contains(k, " "+w+" ") {
+				continue next
+			}
 		}
+		return len(words) > 0
 	}
 	return false
 }

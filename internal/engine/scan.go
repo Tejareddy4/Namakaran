@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 
 	"beeruva/internal/classify"
 	"beeruva/internal/sys"
@@ -45,6 +44,12 @@ type seenFile struct {
 	path string
 	info fs.FileInfo
 	root int64
+}
+
+// known is what the index says about a file.
+type known struct {
+	id, size, mtime, root int64
+	cloud                 bool
 }
 
 // walk lists files in a folder. Inner folders that hold code projects, websites or installed programs are left alone.
@@ -90,11 +95,27 @@ func (e *Engine) walk(root Folder, fn func(seenFile)) {
 	step(root.Path, 0)
 }
 
-// scan brings the index up to date with the watched folders.
-func (e *Engine) scan() {
-	stamp := time.Now().UnixNano()
+// scan brings the index up to date with the watched folders and returns how many files are new or changed.
+// It compares in memory, so a look at folders where nothing changed writes nothing.
+func (e *Engine) scan() (fresh int) {
+	index := map[string]known{} // ponytail: about 200 bytes a file while it runs; go folder by folder if someone watches millions
+	r, err := e.DB.Query(`SELECT key,id,size,mtime,root,cloud FROM files`)
+	if err != nil {
+		return 0
+	}
+	for r.Next() {
+		var key string
+		var k known
+		if r.Scan(&key, &k.id, &k.size, &k.mtime, &k.root, &k.cloud) == nil {
+			index[key] = k
+		}
+	}
+	bad := r.Err()
+	r.Close()
+	if bad != nil {
+		return 0
+	}
 	var chunk []seenFile
-	flush := func() { e.saveSeen(chunk, stamp); chunk = chunk[:0] }
 	var away []string
 	for _, f := range e.Folders() {
 		if _, err := os.Stat(f.Path); err != nil {
@@ -102,36 +123,45 @@ func (e *Engine) scan() {
 			continue
 		}
 		e.walk(f, func(s seenFile) {
+			key := sys.PathKey(s.path)
+			k, ok := index[key]
+			delete(index, key) // what is left at the end is gone
+			if ok && k == (known{k.id, s.info.Size(), s.info.ModTime().UnixNano(), s.root, sys.CloudOnly(s.info)}) {
+				return
+			}
 			if chunk = append(chunk, s); len(chunk) >= 400 {
-				flush()
+				fresh += e.saveSeen(chunk)
+				chunk = chunk[:0]
 			}
 		})
 	}
-	flush()
+	fresh += e.saveSeen(chunk)
 	if !e.stopped() {
-		e.forget(stamp, away)
+		e.forget(index, away)
 	}
+	return fresh
 }
 
-func (e *Engine) saveSeen(list []seenFile, stamp int64) {
+// saveSeen stores files that are new or changed and returns how many have new contents.
+func (e *Engine) saveSeen(list []seenFile) (fresh int) {
 	if len(list) == 0 {
-		return
+		return 0
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	tx, err := e.DB.Begin()
 	if err != nil {
-		return
+		return 0
 	}
 	defer tx.Rollback()
 	find, _ := tx.Prepare(`SELECT id,size,mtime FROM files WHERE key=?`)
-	seen, _ := tx.Prepare(`UPDATE files SET seen=?,root=?,cloud=? WHERE id=?`)
+	same, _ := tx.Prepare(`UPDATE files SET root=?,cloud=? WHERE id=?`)
 	// New contents are read again, but a file that was already renamed, or that the person wants left alone, stays that way.
-	fresh, _ := tx.Prepare(`UPDATE files SET size=?,mtime=?,seen=?,root=?,cloud=?,part='',full='',twin=0,note='',text='',state=CASE WHEN state IN ('plan','stuck','wait') THEN 'new' ELSE state END WHERE id=?`)
-	add, _ := tx.Prepare(`INSERT INTO files(path,key,root,dir,name,ext,kind,size,mtime,cloud,seen,state) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
-	for _, st := range []*sql.Stmt{find, seen, fresh, add} {
+	again, _ := tx.Prepare(`UPDATE files SET size=?,mtime=?,root=?,cloud=?,part='',full='',twin=0,note='',text='',state=CASE WHEN state IN ('plan','stuck','wait') THEN 'new' ELSE state END WHERE id=?`)
+	add, _ := tx.Prepare(`INSERT INTO files(path,key,root,dir,name,ext,kind,size,mtime,cloud,state) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	for _, st := range []*sql.Stmt{find, same, again, add} {
 		if st == nil {
-			return
+			return 0
 		}
 		defer st.Close()
 	}
@@ -140,9 +170,10 @@ func (e *Engine) saveSeen(list []seenFile, stamp int64) {
 		var id, s, m int64
 		if find.QueryRow(key).Scan(&id, &s, &m) == nil {
 			if s == size && m == mt {
-				seen.Exec(stamp, f.root, cloud, id)
+				same.Exec(f.root, cloud, id)
 			} else {
-				fresh.Exec(size, mt, stamp, f.root, cloud, id)
+				again.Exec(size, mt, f.root, cloud, id)
+				fresh++
 			}
 			continue
 		}
@@ -151,31 +182,18 @@ func (e *Engine) saveSeen(list []seenFile, stamp int64) {
 		if classify.Check(stem(name)) == classify.Good {
 			state = "ok"
 		}
-		add.Exec(f.path, key, f.root, filepath.Dir(f.path), name, ext, classify.Kind(ext), size, mt, cloud, stamp, state)
+		add.Exec(f.path, key, f.root, filepath.Dir(f.path), name, ext, classify.Kind(ext), size, mt, cloud, state)
+		fresh++
 	}
-	tx.Commit()
+	if tx.Commit() != nil {
+		return 0
+	}
+	return fresh
 }
 
-// forget drops files that are gone, but keeps them while their drive is unplugged.
-func (e *Engine) forget(stamp int64, away []string) {
-	rows, err := e.DB.Query(`SELECT id,path FROM files WHERE seen<?`, stamp)
-	if err != nil {
-		return
-	}
-	var gone []int64
-next:
-	for rows.Next() {
-		var id int64
-		var p string
-		rows.Scan(&id, &p)
-		for _, a := range away {
-			if sys.Inside(p, a) {
-				continue next
-			}
-		}
-		gone = append(gone, id)
-	}
-	rows.Close()
+// forget drops files that are gone, but keeps them while their drive is unplugged. A file that was renamed
+// during the scan has another key by now, so it stays.
+func (e *Engine) forget(gone map[string]known, away []string) {
 	if len(gone) == 0 {
 		return
 	}
@@ -186,8 +204,18 @@ next:
 		return
 	}
 	defer tx.Rollback()
-	for _, id := range gone {
-		tx.Exec(`DELETE FROM files WHERE id=?`, id)
+	keep := func(key string) bool {
+		for _, a := range away {
+			if sys.Inside(key, a) {
+				return true
+			}
+		}
+		return false
+	}
+	for key, k := range gone {
+		if !keep(key) {
+			tx.Exec(`DELETE FROM files WHERE id=? AND key=?`, k.id, key)
+		}
 	}
 	tx.Commit()
 }
@@ -254,11 +282,18 @@ func (e *Engine) findCopies() {
 
 	// In each group of equal files one is the original, and the others point to it.
 	groups := map[string][]row{}
-	for _, f := range e.rows(`full<>'' AND full IN (SELECT full FROM files WHERE full<>'' GROUP BY full HAVING COUNT(*)>1)`) {
-		h := ""
-		e.DB.QueryRow(`SELECT full FROM files WHERE id=?`, f.id).Scan(&h)
-		groups[h] = append(groups[h], f)
+	r, err := e.DB.Query(`SELECT full,id,mtime,twin,path,name,state FROM files WHERE full<>'' AND full IN (SELECT full FROM files WHERE full<>'' GROUP BY full HAVING COUNT(*)>1)`)
+	if err != nil {
+		return
 	}
+	for r.Next() {
+		var h string
+		var f row
+		if r.Scan(&h, &f.id, &f.mtime, &f.twin, &f.path, &f.name, &f.state) == nil {
+			groups[h] = append(groups[h], f)
+		}
+	}
+	r.Close()
 	e.exec(`UPDATE files SET twin=0 WHERE twin<>0 AND (full='' OR full NOT IN (SELECT full FROM files GROUP BY full HAVING COUNT(*)>1))`)
 	for _, g := range groups {
 		sort.Slice(g, func(i, j int) bool { return better(g[i], g[j]) })

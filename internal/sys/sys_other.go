@@ -40,6 +40,9 @@ type Copy struct{ Exe string }
 
 func (Copy) Ends(time.Duration) {}
 
+// WatchTree does nothing here. The regular look every half hour still finds new files.
+func WatchTree(string, bool, <-chan struct{}, func(string, bool)) error { return nil }
+
 func FreeRAMMB() int {
 	f, err := os.Open("/proc/meminfo")
 	if err != nil {

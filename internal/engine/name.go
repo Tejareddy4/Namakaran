@@ -5,11 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
-
-	"github.com/fsnotify/fsnotify"
 
 	"beeruva/internal/ai"
 	"beeruva/internal/classify"
@@ -52,18 +52,24 @@ func (e *Engine) Run() {
 	}
 }
 
+// watch asks for a new round a few seconds after files arrive or change.
 func (e *Engine) watch() {
-	w, err := fsnotify.NewWatcher()
-	if err != nil {
-		return
-	}
-	defer w.Close()
+	news := make(chan struct{}, 1)
+	var stop chan struct{}
 	set := func() {
-		for _, p := range w.WatchList() {
-			w.Remove(p)
+		if stop != nil {
+			close(stop)
 		}
-		for _, f := range e.Folders() { // ponytail: top level only; new files in subfolders wait for the half-hour scan
-			w.Add(f.Path)
+		stop = make(chan struct{})
+		for _, f := range e.Folders() {
+			go sys.WatchTree(f.Path, f.Deep, stop, func(name string, added bool) {
+				if name == "" || worthALook(name, added) {
+					select {
+					case news <- struct{}{}:
+					default:
+					}
+				}
+			})
 		}
 	}
 	set()
@@ -72,25 +78,28 @@ func (e *Engine) watch() {
 	for {
 		select {
 		case <-e.stop:
+			close(stop)
 			return
 		case <-e.rewatch:
 			set()
-		case ev, ok := <-w.Events:
-			if !ok {
-				return
-			}
-			if ev.Op == fsnotify.Chmod || !renames(extOf(ev.Name)) || strings.HasPrefix(filepath.Base(ev.Name), "~$") {
-				continue
-			}
+		case <-news:
 			settle.Reset(6 * time.Second) // wait for downloads and copies to finish
 		case <-settle.C:
 			e.Wake()
-		case _, ok := <-w.Errors:
-			if !ok {
-				return
-			}
 		}
 	}
+}
+
+// worthALook leaves out changes in files and folders that the scan would skip anyway. A folder that is moved in is
+// reported by its own name only, without the files in it.
+func worthALook(name string, added bool) bool {
+	dir, base := filepath.Split(name)
+	for _, d := range strings.Split(filepath.ToSlash(strings.ToLower(dir)), "/") {
+		if skipDirs[d] {
+			return false
+		}
+	}
+	return (renames(extOf(base)) || added && extOf(base) == "") && !strings.HasPrefix(base, "~$")
 }
 
 // Wake asks for a new round.
@@ -100,6 +109,27 @@ func (e *Engine) Wake() {
 	default:
 	}
 }
+
+// Look goes through the folders again because the person asked for it. Files without a name, and renames that Windows
+// refused, get another try. It returns how many files that are, and the number Status.Looks has once this look is done.
+func (e *Engine) Look() (again int64, looks int) {
+	e.mu.Lock()
+	if r, err := e.DB.Exec(`UPDATE files SET state='new',note='' WHERE state='stuck'`); err == nil {
+		again, _ = r.RowsAffected()
+	}
+	e.DB.Exec(`UPDATE files SET note='' WHERE state='plan' AND note<>''`)
+	e.mu.Unlock()
+	e.prog.Lock()
+	looks = e.prog.Looks + 1
+	if e.prog.Phase == lookPhase { // that look began before the click
+		looks++
+	}
+	e.prog.Unlock()
+	e.Wake()
+	return
+}
+
+const lookPhase = "Looking for files" // the screen knows this text
 
 // Pause stops the background work after the current file, or carries on.
 func (e *Engine) Pause(on bool) {
@@ -132,9 +162,13 @@ func (e *Engine) round(look bool) {
 	}()
 	e.hold("")
 	if look {
-		e.show("Looking for files", 0, "")
-		e.scan()
+		e.show(lookPhase, 0, "")
+		n := e.scan()
 		e.findCopies()
+		e.prog.Lock()
+		e.prog.New = n
+		e.prog.Looks++
+		e.prog.Unlock()
 	}
 	e.prog.Lock()
 	e.prog.Done = 0
@@ -192,16 +226,45 @@ func (e *Engine) next(where string) (row, bool) {
 func stem(name string) string { return strings.TrimSuffix(name, filepath.Ext(name)) }
 
 // readNew looks inside every new file and names the ones the rules recognise. No AI, so it is quick.
+// Two files at a time when the laptop has room for it, because waiting for Windows to read a picture is most of the work.
 func (e *Engine) readNew() {
-	for !e.halt() {
-		f, ok := e.next(`state='new' AND twin=0 AND cloud=0`)
-		if !ok {
-			return
-		}
-		e.show("Reading", f.id, f.name)
-		e.readOne(f)
-		e.renameSure()
+	lanes := 1
+	if free := sys.FreeRAMMB(); runtime.NumCPU() >= 4 && free > 1200 && !sys.OnBattery() {
+		lanes = extract.Lanes
 	}
+	var mu sync.Mutex
+	taken := map[int64]bool{}
+	take := func() (row, bool) {
+		mu.Lock()
+		defer mu.Unlock()
+		for _, f := range e.rows(`state='new' AND twin=0 AND cloud=0 ORDER BY mtime DESC,id LIMIT ?`, lanes) {
+			if !taken[f.id] {
+				taken[f.id] = true
+				return f, true
+			}
+		}
+		return row{}, false
+	}
+	var wg sync.WaitGroup
+	for range lanes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !e.halt() {
+				f, ok := take()
+				if !ok {
+					return
+				}
+				e.show("Reading", f.id, f.name)
+				e.readOne(f)
+				e.renameSure()
+				mu.Lock()
+				delete(taken, f.id)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
 }
 
 func (e *Engine) readOne(f row) {
@@ -491,6 +554,8 @@ type Status struct {
 	Done    int    `json:"done"` // files finished in this round
 	Left    int    `json:"left"` // files still to look at
 	Seconds int    `json:"seconds"`
+	Looks   int    `json:"looks"` // how often the folders were looked through since the start
+	New     int    `json:"new"`   // files that the last look found new or changed
 	Last    int64  `json:"last"`
 	Files   int    `json:"files"`
 	Renamed int    `json:"renamed"`
@@ -518,7 +583,7 @@ func (e *Engine) Status() Status {
 	e.prog.Lock()
 	defer e.prog.Unlock()
 	p := &e.prog
-	s.Phase, s.ID, s.File, s.Hold, s.Done, s.Last = p.Phase, p.ID, p.File, p.Hold, p.Done, p.Last
+	s.Phase, s.ID, s.File, s.Hold, s.Done, s.Last, s.Looks, s.New = p.Phase, p.ID, p.File, p.Hold, p.Done, p.Last, p.Looks, p.New
 	if e.paused.Load() {
 		s.Hold = "paused"
 	}

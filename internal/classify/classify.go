@@ -134,19 +134,6 @@ func Document(stem, text string) Result {
 	return r
 }
 
-// addsNothing reports whether every word of a name is already covered by the document type.
-func addsNothing(stem string, t *Type) bool {
-	known := " " + strings.ToLower(t.Label) + " " + strings.Join(t.Strong, " ") + " " + strings.Join(t.Medium, " ") + " doc document file copy pdf scan my new "
-	n := 0
-	for _, w := range strings.Fields(norm(splitCamel(CopyStem(stem)))) {
-		if !strings.Contains(known, " "+w+" ") {
-			return false
-		}
-		n++
-	}
-	return n > 0
-}
-
 func uniq(in []string) (out []string) {
 	seen := map[string]bool{}
 	for _, s := range in {

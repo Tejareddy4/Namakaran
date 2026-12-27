@@ -125,7 +125,7 @@ func (e *Engine) renameOne(w Want, batch *int64, out *Outcome) {
 
 func (e *Engine) relocate(id int64, dst, state string) {
 	e.DB.Exec(`DELETE FROM files WHERE key=? AND id<>?`, sys.PathKey(dst), id)
-	e.DB.Exec(`UPDATE files SET path=?,key=?,dir=?,name=?,state=?,note='',seen=? WHERE id=?`, dst, sys.PathKey(dst), filepath.Dir(dst), filepath.Base(dst), state, time.Now().UnixNano(), id)
+	e.DB.Exec(`UPDATE files SET path=?,key=?,dir=?,name=?,state=?,note='' WHERE id=?`, dst, sys.PathKey(dst), filepath.Dir(dst), filepath.Base(dst), state, id)
 }
 
 // Keep leaves files as they are for good, or puts them back on the list.
