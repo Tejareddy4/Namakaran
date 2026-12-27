@@ -138,3 +138,7 @@ Go 1.27 and SQLite, no CGO and no Node.
 `./build.sh` makes the setup program and the zip in `dist` (it needs NSIS and zip, so Linux or WSL). To publish a version, change `version` in `main.go`, commit, and push a tag with the same number, such as `v2.1.0`. GitHub then builds it, tries it on Windows and puts it on the releases page.
 
 `THIRD_PARTY.txt` holds the licences of the libraries inside the app. Keep it with the `.exe` if you share it.
+
+## License
+
+Namakaran is free to use, change and share under the [MIT License](LICENSE).
