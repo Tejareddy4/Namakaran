@@ -1,4 +1,4 @@
-/* Looks like a steel almirah: enamel green outside, pale shelves inside, brass label plates for the names. */
+/* Enamel green outside, pale paper inside, brass for the names, like the name tag in the icon (build/icon.py). */
 :root {
   color-scheme: light dark;
   --enamel: light-dark(#0b4f42, #0a2f29);

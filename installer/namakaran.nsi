@@ -239,6 +239,7 @@ Section "Namakaran" Main
   WriteRegDWORD HKCU "${UNINST}" "NoRepair" 1
   SectionGetSize ${Main} $0
   WriteRegDWORD HKCU "${UNINST}" "EstimatedSize" $0
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)' ; Windows reads the icon again
   !insertmacro Say "Done"
 SectionEnd
 
