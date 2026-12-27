@@ -69,6 +69,12 @@ def running(app="Namakaran"):
     return subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {app}.exe", "/FO", "CSV", "/NH"], capture_output=True, text=True).stdout.count(app + ".exe")
 
 
+def apps():
+    """Copies of the app itself. Its helper that reads files is the same program, started with the word worker."""
+    q = "@(Get-CimInstance Win32_Process -Filter \"Name='Namakaran.exe'\" | Where-Object CommandLine -notlike '* worker').Count"
+    return int(subprocess.run(["powershell", "-NoProfile", "-Command", q], capture_output=True, text=True).stdout)
+
+
 user = ctypes.windll.user32
 EACH = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.wintypes.HWND, ctypes.wintypes.LPARAM)
 
@@ -211,7 +217,7 @@ publish(sha)
 c.ask("update/check", {})
 c.ask("update/install", {})
 check("the new version opens by itself", wait(lambda: version() == new, 90))
-check("only the new one runs", wait(lambda: c.p.poll() is not None and running() == 1, 20), str(running()))
+check("only the new one runs", wait(lambda: c.p.poll() is not None and apps() == 1, 20), str(apps()))
 check("the older one is gone", wait(lambda: not older.exists(), 20))
 check("the setup file is cleaned up", wait(lambda: not (data / "update").exists(), 20))
 
@@ -270,7 +276,7 @@ d.ask("update/check", {})
 check("it sees the new version", d.ask("update")["version"] == new, str(d.ask("update")))
 d.ask("update/install", {})
 check("the new one opens by itself", wait(lambda: version() == new, 90))
-check("only the new one runs", running() == 1 and running("Beeruva") == 0 and d.p.poll() is not None)
+check("only the new one runs", apps() == 1 and running("Beeruva") == 0 and d.p.poll() is not None, str(apps()))
 check("Beeruva is gone", not before.parent.exists() and not (links / "Beeruva.lnk").exists() and value(UNINSTALL.replace("Namakaran", "Beeruva"), "DisplayVersion") is None, str(list((local / "Programs").rglob("*eeruva*"))))
 check("the desktop shortcut has the new name", (desk / "Namakaran.lnk").exists() and not (desk / "Beeruva.lnk").exists())
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
